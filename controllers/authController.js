@@ -69,7 +69,8 @@ export async function login(req, res) {
 
     await query(
       `UPDATE admins
-       SET last_login = CURRENT_TIMESTAMP
+       SET last_login = CURRENT_TIMESTAMP,
+           order_notifications_after_id = COALESCE(order_notifications_after_id, (SELECT COALESCE(MAX(id), 0) FROM orders))
        WHERE id = ?`,
       [admin.id]
     );

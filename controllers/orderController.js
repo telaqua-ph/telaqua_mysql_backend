@@ -326,8 +326,9 @@ async function loadOrdersForAdmin(adminId, { all = false } = {}) {
   let rows;
   try {
     const result = await query(
-      `SELECT o.*, (aov.order_id IS NOT NULL) AS is_seen, aov.first_viewed_at, aov.last_viewed_at
-       FROM orders o LEFT JOIN admin_order_views aov ON aov.order_id = o.id AND aov.admin_id = ?
+      `SELECT o.*, (aov.order_id IS NOT NULL OR o.id <= COALESCE(viewer.order_notifications_after_id, 0)) AS is_seen, aov.first_viewed_at, aov.last_viewed_at
+       FROM orders o LEFT JOIN admins viewer ON viewer.id = ?
+       LEFT JOIN admin_order_views aov ON aov.order_id = o.id AND aov.admin_id = viewer.id
        WHERE NOT ${onlineLeadPredicate("o")}
        ORDER BY o.created_at DESC, o.id DESC${limitClause}`, [adminId]
     );

@@ -411,9 +411,10 @@ async function fetchDashboardStats({ adminId, from, to }) {
     from, from, to, to, // pending COD revenue
   ];
   const unseenJoin = includeViews
-    ? `LEFT JOIN admin_order_views aov
+    ? `LEFT JOIN admins viewer ON viewer.id = ?
+       LEFT JOIN admin_order_views aov
          ON aov.order_id = o.id
-        AND aov.admin_id = ?`
+        AND aov.admin_id = viewer.id`
     : "";
   const shipmentsJoin = includeShipmentsTable
     ? `LEFT JOIN shipments s
@@ -494,7 +495,7 @@ async function fetchDashboardStats({ adminId, from, to }) {
          o.*,
          ${shipmentsSelect}
          ${cancelledExpr} AS cancellation_evidence,
-         ${includeViews ? "aov.first_viewed_at IS NOT NULL" : "0"} AS is_seen
+         ${includeViews ? "(aov.order_id IS NOT NULL OR o.id <= COALESCE(viewer.order_notifications_after_id, 0))" : "0"} AS is_seen
        FROM orders o
        ${unseenJoin}
        ${shipmentsJoin}
