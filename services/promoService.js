@@ -111,6 +111,13 @@ const PREFERRED_WEBSITE_DIRECT_CODE = "POND40";
  * Prefers POND40 for Website + Direct; never auto-selects retired offer codes.
  */
 export async function findOfferByPlatformLanguage(platform, language) {
+  // The website-wide default is selected by code even if its admin record
+  // uses a different attribution label; validate its active dates and limit.
+  if (String(platform || '').trim().toLowerCase() === 'website' &&
+      String(language || '').trim().toLowerCase() === 'direct') {
+    const preferred = await findActivePromoByCode(PREFERRED_WEBSITE_DIRECT_CODE);
+    if (preferred) return preferred;
+  }
   const retiredPlaceholders = RETIRED_OFFER_CODES.map(() => "?").join(", ");
   const { rows } = await query(
     `SELECT ${PROMO_COLUMNS}
