@@ -271,7 +271,7 @@ function matchesExportMetric(order, metric) {
     );
   }
   if (metric === "sales_revenue_received") return payment === "paid" && !cancelled;
-  if (metric === "sales_pending_revenue") return confirmed && mode === "cod" && payment === "pending";
+  if (metric === "sales_pending_revenue") return confirmed && isCod && payment === "pending" && !rto;
   if (metric === "shipments_created") return exportShipmentLabel(order) === "Shipment Created";
   if (metric === "razorpay_failed_pending") return razorpayFailedOrPending;
   return true;

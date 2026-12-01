@@ -475,6 +475,30 @@ async function fetchDashboardStats({ adminId, from, to }) {
   // RTO/return variants as `rto` or `returned` on the order and shipment.
   const rtoOrderExpr = rtoSignals.length ? `(${rtoSignals.join(" OR ")})` : "FALSE";
   const notRtoFilter = `AND NOT ${rtoOrderExpr}`;
+  /* Same RTO/return rule for the plain orders table (no shipment join columns):
+   * RTO, RTO-in-transit and returned orders will never be collected, so they
+   * are not pending revenue. */
+  const pendingRtoSignals = [];
+  if (columns.has("fulfillment_status")) {
+    pendingRtoSignals.push(`LOWER(TRIM(COALESCE(orders.fulfillment_status, ''))) IN (${rtoStatuses})`);
+  }
+  if (columns.has("shipment_status")) {
+    pendingRtoSignals.push(`LOWER(COALESCE(orders.shipment_status, '')) REGEXP '(^|[^a-z])rto([^a-z]|$)|return'`);
+  }
+  if (includeShipmentsTable) {
+    pendingRtoSignals.push(`EXISTS (
+      SELECT 1 FROM shipments pending_rto_shipment
+      WHERE pending_rto_shipment.order_id = orders.id
+        AND pending_rto_shipment.sequence_no = 1
+        AND (
+          LOWER(TRIM(COALESCE(pending_rto_shipment.fulfillment_status, ''))) IN (${rtoStatuses})
+          OR LOWER(COALESCE(pending_rto_shipment.shipment_status, '')) REGEXP '(^|[^a-z])rto([^a-z]|$)|return'
+        )
+    )`);
+  }
+  const pendingNotRtoFilter = pendingRtoSignals.length
+    ? `AND NOT (${pendingRtoSignals.join(" OR ")})`
+    : "";
   const paidTestFilter = columns.has("is_test_order")
     ? "AND COALESCE(is_test_order, 0) = 0"
     : "";
@@ -580,6 +604,7 @@ async function fetchDashboardStats({ adminId, from, to }) {
        WHERE ${codExpr}
          AND ${confirmedOrderExpr}
          AND ${paymentStatusExpr} = 'Pending'
+         ${pendingNotRtoFilter}
          ${paidTestFilter}
      ),
     sales AS (
