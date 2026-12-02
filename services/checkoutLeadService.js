@@ -29,6 +29,17 @@ export async function upsertCheckoutLead(data) {
   return result.insertId;
 }
 
+/** Leads → Delete for a cart/checkout lead (checkout_leads table). Returns rows removed. */
+export async function deleteCheckoutLead(leadId) {
+  const id = Number(leadId);
+  if (!Number.isInteger(id) || id <= 0) return 0;
+  const result = await query(
+    "DELETE FROM checkout_leads WHERE id = ? AND lead_status <> 'converted'",
+    [id]
+  );
+  return Number(result?.rowCount ?? result?.affectedRows ?? 0);
+}
+
 export async function listCheckoutLeads({ limit = 500 } = {}) {
   const { rows } = await query(
     `SELECT id, lead_status, customer_name, phone, email, address, city, state, pincode,

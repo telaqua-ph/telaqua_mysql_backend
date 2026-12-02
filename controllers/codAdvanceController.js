@@ -25,7 +25,7 @@ import {
 } from "../services/codAdvanceService.js";
 import { createInvoiceAccessToken, validateCheckoutLead, validateWebsiteCodOrder } from "./orderController.js";
 import { listOnlineLeadOrders } from "../services/leads.js";
-import { listCheckoutLeads, upsertCheckoutLead } from "../services/checkoutLeadService.js";
+import { deleteCheckoutLead, listCheckoutLeads, upsertCheckoutLead } from "../services/checkoutLeadService.js";
 import { isValidRazorpaySignature } from "./paymentController.js";
 import { confirmCodLead, confirmOnlineLead } from "../services/leadConfirmation.js";
 
@@ -244,7 +244,12 @@ export async function confirmLeadHandler(req, res) {
 /** DELETE /api/orders/cod-advance/unpaid/:id (admin) — remove a lead from the Leads page. */
 export async function deleteUnpaidCodCheckoutHandler(req, res) {
   try {
-    const dismissed = await dismissUnpaidCodCheckout(req.params.id);
+    // Leads come from two tables whose ids overlap: checkout_leads (cart/checkout
+    // page) and cod_advance_payments (₹199 advance checkouts). ?source= says which.
+    const source = String(req.query?.source || req.body?.source || "cod_advance").toLowerCase();
+    const dismissed = source === "checkout_lead"
+      ? await deleteCheckoutLead(req.params.id)
+      : await dismissUnpaidCodCheckout(req.params.id);
     if (!dismissed) return res.status(404).json({ success: false, message: "Lead not found or already removed." });
     return res.json({ success: true, dismissed });
   } catch (error) {
