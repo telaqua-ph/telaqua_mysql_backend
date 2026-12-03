@@ -407,46 +407,48 @@ export async function fetchDeviceCounts({ from, to }) {
  * Inventory History is reconciled to this list so both "Remaining" numbers match.
  */
 export async function fetchCommittedDeviceOrders() {
-  const columns = await readOrdersColumns();
-  const includeShipmentsTable = await hasShipmentsTable();
-  const includeInventoryHistory = await hasInventoryHistoryTable();
+  const [columns, includeShipmentsTable, includeInventoryHistory] = await Promise.all([
+    readOrdersColumns(),
+    hasShipmentsTable(),
+    hasInventoryHistoryTable(),
+  ]);
+  // Exactly the same rule as buildDeviceCountsQuery (the top card), and also
+  // CTE-free: MariaDB 11.8 drops newer rows from CTE results through mysql2
+  // execute(), which made recent confirmed orders look "not confirmed".
+  const codExpr = codOrderPredicate(columns, "o");
+  const deviceConfirmedExpr = deviceConfirmationPredicate(columns, "o");
+  const cancellationExpr = cancellationPredicate(columns, "o", includeInventoryHistory, includeShipmentsTable);
+  const rtoExpr = rtoOrderPredicate(columns, { shipmentAlias: includeShipmentsTable ? "s" : null });
+  const quantityExpr = columns.has("quantity") ? "COALESCE(o.quantity, 0)" : "0";
+  const paymentStatusExpr = columns.has("payment_status")
+    ? "LOWER(TRIM(COALESCE(o.payment_status, '')))"
+    : "''";
+  const isPaidExpr = `${paymentStatusExpr} = 'paid'`;
   const shipmentsJoin = includeShipmentsTable
-    ? `LEFT JOIN shipments s ON s.order_id = o.id AND s.sequence_no = 1`
+    ? "LEFT JOIN shipments s ON s.order_id = o.id AND s.sequence_no = 1"
     : "";
-  const shipmentsSelect = includeShipmentsTable
-    ? "s.fulfillment_status AS shipment_fulfillment_status, s.shipment_status AS shipment_tracking_status,"
-    : "";
-  const codExpr = codOrderPredicate(columns);
-  const deviceConfirmedExpr = deviceConfirmationPredicate(columns);
-  const cancelledExpr = cancellationPredicate(columns, "o", includeInventoryHistory, includeShipmentsTable);
-  const quantityExpr = columns.has("quantity") ? "quantity" : "0";
-  const paymentStatusExpr = columns.has("payment_status") ? "COALESCE(payment_status, '')" : "''";
-  const rtoStatuses = "'rto', 'returned'";
-  const rtoSignals = [];
-  if (columns.has("fulfillment_status")) rtoSignals.push(`LOWER(TRIM(COALESCE(fulfillment_status, ''))) IN (${rtoStatuses})`);
-  if (columns.has("shipment_status")) rtoSignals.push(`LOWER(COALESCE(shipment_status, '')) REGEXP '(^|[^a-z])rto([^a-z]|$)|return'`);
-  if (includeShipmentsTable) {
-    rtoSignals.push(`LOWER(TRIM(COALESCE(shipment_fulfillment_status, ''))) IN (${rtoStatuses})`);
-    rtoSignals.push(`LOWER(COALESCE(shipment_tracking_status, '')) REGEXP '(^|[^a-z])rto([^a-z]|$)|return'`);
-  }
-  const rtoOrderExpr = rtoSignals.length ? `(${rtoSignals.join(" OR ")})` : "FALSE";
-  const paidTestFilter = columns.has("is_test_order") ? "AND COALESCE(is_test_order, 0) = 0" : "";
   const { rows } = await query(
-    `WITH order_rows AS (
-       SELECT o.*, ${shipmentsSelect} ${cancelledExpr} AS cancellation_evidence
-       FROM orders o
-       ${shipmentsJoin}
-     )
-     SELECT id, MAX(${quantityExpr}) AS quantity
-     FROM order_rows
-     WHERE NOT cancellation_evidence
+    `SELECT o.id AS id, MAX(${quantityExpr}) AS quantity
+     FROM orders o
+     ${shipmentsJoin}
+     WHERE NOT ${cancellationExpr}
        AND ${deviceConfirmedExpr}
-       AND (${codExpr} OR LOWER(TRIM(${paymentStatusExpr})) = 'paid')
-       AND NOT ${rtoOrderExpr}
-       ${paidTestFilter}
-     GROUP BY id`
+       AND (${codExpr} OR (NOT (${codExpr}) AND ${isPaidExpr}))
+       AND NOT ${rtoExpr}
+       ${columns.has("is_test_order") ? "AND COALESCE(o.is_test_order, 0) = 0" : ""}
+     GROUP BY o.id`
   );
-  return rows.map((row) => ({ id: Number(row.id), quantity: Number(row.quantity) || 0 }));
+  const orders = rows.map((row) => ({ id: Number(row.id), quantity: Number(row.quantity) || 0 }));
+
+  // Safety check: never reconcile Inventory History to a list that does not
+  // add up to the top card's committed count (Sold + COD pending).
+  const counts = await fetchDeviceCounts({ from: null, to: null });
+  const expected = Number(counts.devices_sold || 0) + Number(counts.cod_pending_devices || 0);
+  const listed = orders.reduce((sum, order) => sum + order.quantity, 0);
+  if (listed !== expected) {
+    throw new Error(`Committed order list (${listed}) does not match top card (${expected}); inventory reconcile skipped`);
+  }
+  return orders;
 }
 
 async function fetchDashboardStats({ adminId, from, to }) {
