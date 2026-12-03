@@ -10,6 +10,7 @@ import {
   isPromoWithinUsageLimit,
 } from "./promoService.js";
 import { evaluatePromoApplicability } from "../utils/promoValidity.js";
+import { applyPrepaidDiscount } from "./prepaidDiscount.js";
 
 /** Default PH meter unit price when no promo is applied. */
 export const PRODUCT_PRICE = 2999;
@@ -20,9 +21,17 @@ function round2(value) {
 
 /**
  * Resolve unit/total pricing from DB promo or default product price.
+ * Prepaid (online) orders get ₹300 off per unit on top (see prepaidDiscount.js).
  * @param {{ quantity: number, promo_code: string|null }} orderData
+ * @param {{ prepaid?: boolean }} [options]
  */
-export async function resolveOrderPricing(orderData) {
+export async function resolveOrderPricing(orderData, { prepaid = false } = {}) {
+  const base = await resolveCodPricing(orderData);
+  return prepaid ? applyPrepaidDiscount(base, orderData.quantity) : base;
+}
+
+/** COD / list pricing (no prepaid discount). */
+async function resolveCodPricing(orderData) {
   const quantity = orderData.quantity;
 
   if (!orderData.promo_code) {

@@ -55,6 +55,7 @@ import { isSafeFailedShipmentPlaceholder } from "../services/shipmentDeletionSaf
 import { resolveOrderEmail } from "../utils/guestEmail.js";
 import { onlineLeadPredicate } from "../services/leads.js";
 import { hasCourierAssignment } from "../services/courierAssignment.js";
+import { recordPrepaidDiscount } from "../services/prepaidDiscount.js";
 
 const ALLOWED_ORDER_STATUSES = [
   "New",
@@ -2495,7 +2496,8 @@ export async function createManualPrepaidOrder(req, res) {
     let pricing = null;
     let financial = null;
     if (orderData.promo_code) {
-      pricing = await resolveOrderPricing(orderData);
+      // Prepaid = coupon price minus ₹300 per unit (same as online payment on the website).
+      pricing = await resolveOrderPricing(orderData, { prepaid: true });
       if (pricing.error) return res.status(400).json({ success: false, message: pricing.error });
       financial = buildFinancialSnapshot(pricing);
     }
@@ -2576,6 +2578,7 @@ export async function createManualPrepaidOrder(req, res) {
     const id = inserted.insertId;
     const orderNumber = `TAQ-${String(id).padStart(6, "0")}`;
     await query("UPDATE orders SET order_number = ? WHERE id = ?", [orderNumber, id]);
+    if (pricing?.prepaid_discount) await recordPrepaidDiscount(id, pricing.prepaid_discount);
     await deductStockOrRollback(id, orderNumber, orderData.quantity);
 
     const { rows } = await query("SELECT * FROM orders WHERE id = ?", [id]);

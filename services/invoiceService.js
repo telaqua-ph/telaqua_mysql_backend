@@ -84,10 +84,27 @@ async function withManualPayment(order) {
       "SELECT manual_payment_reference, manual_payment_method FROM orders WHERE id = ? LIMIT 1",
       [order.id]
     );
+    order = { ...order, ...(rows[0] || {}) };
+  } catch {
+    // columns not added yet = no manual prepaid orders
+  }
+  try {
+    const { rows } = await query("SELECT prepaid_discount FROM orders WHERE id = ? LIMIT 1", [order.id]);
     return { ...order, ...(rows[0] || {}) };
   } catch {
-    return order; // columns not added yet = no manual prepaid orders
+    return order; // column not added yet = no prepaid discount orders
   }
+}
+
+/** Invoice note: coupon discount and the ₹300-per-unit prepaid discount shown separately. */
+export function invoiceDiscountNote(order) {
+  const prepaid = round2(order?.prepaid_discount || 0);
+  const total = round2(order?.discount_amount || 0);
+  const couponPart = round2(Math.max(0, total - prepaid));
+  const parts = [];
+  if (order?.promo_code) parts.push(`Coupon ${order.promo_code}; discount Rs ${couponPart}`);
+  if (prepaid > 0) parts.push(`Prepaid discount Rs ${prepaid}`);
+  return parts.length ? parts.join("; ") : undefined;
 }
 
 function round2(value) {
@@ -225,9 +242,7 @@ export function buildSwipePayload(order) {
     });
   }
 
-  const couponNote = order.promo_code
-    ? `Coupon ${order.promo_code}; discount Rs ${round2(order.discount_amount || 0)}`
-    : undefined;
+  const couponNote = invoiceDiscountNote(order);
   const payload = {
     document_type: "invoice",
     document_date: formatDate(order.payment_date || new Date()),

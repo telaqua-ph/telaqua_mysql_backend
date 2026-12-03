@@ -32,6 +32,7 @@ import {
   parseWhatsappConsent,
 } from "../services/whatsappConsent.js";
 import { assertStockAvailable } from "../services/inventoryService.js";
+import { recordPrepaidDiscount } from "../services/prepaidDiscount.js";
 import { scheduleMetaPurchase } from "../services/metaPurchase.js";
 import {
   canGenerateOrderInvoice,
@@ -910,7 +911,8 @@ export async function createPaymentOrder(req, res) {
     }
 
     const orderData = validation.data;
-    const pricing = await resolveOrderPricing(orderData);
+    // Online payment = prepaid price (₹300 off per unit compared with COD).
+    const pricing = await resolveOrderPricing(orderData, { prepaid: true });
     if (pricing.error) {
       return res.status(400).json({
         success: false,
@@ -1062,6 +1064,7 @@ export async function createPaymentOrder(req, res) {
        WHERE id = ?`,
       [orderNumber, dbOrderId]
     );
+    await recordPrepaidDiscount(dbOrderId, pricing.prepaid_discount);
 
     const amountInPaise = Math.round(financial.finalTotal * 100);
     const receipt = generateReceipt("taq");
@@ -1105,6 +1108,7 @@ export async function createPaymentOrder(req, res) {
       promo_code: pricing.promo_code,
       original_amount: pricing.original_amount,
       discount_amount: pricing.discount_amount,
+      prepaid_discount: pricing.prepaid_discount || 0,
       total_amount: financial.finalTotal,
       taxable_amount: financial.taxableAmount,
       gst_amount: financial.gstAmount,

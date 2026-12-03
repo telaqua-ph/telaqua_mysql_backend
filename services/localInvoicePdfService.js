@@ -160,6 +160,12 @@ export async function generateLocalInvoicePdf(order) {
     cell(doc, "Shipping", 365, summaryY, 100);
     cell(doc, money(shipping), 465, summaryY, 77, { align: "right" });
   }
+  // Prepaid (online) orders: ₹300 per unit off the COD price, already inside the total.
+  const prepaidDiscount = Number(order.prepaid_discount || 0);
+  if (prepaidDiscount > 0) {
+    summaryY += 18;
+    cell(doc, `Includes prepaid discount of ${money(prepaidDiscount)}`, 365, summaryY, 177, { size: 7, color: "#52616B" });
+  }
   // The delivery charge is already paid, so TOTAL DUE stays the product amount
   // and a paid COD order shows the full order value (product + delivery charge).
   let boxTotal = finalTotal;
