@@ -7,6 +7,7 @@ import {
   adjustStock,
   getInventoryHistory,
   getInventorySummary,
+  restockReturnedOrders,
   listNotifications,
   markAllNotificationsRead,
   markNotificationRead,
@@ -20,8 +21,18 @@ function adminId(req) {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
+/** Put RTO / returned orders back into stock before showing the numbers. Never blocks the page. */
+async function syncReturnedStock() {
+  try {
+    await restockReturnedOrders();
+  } catch (error) {
+    console.error("Returned-stock sync failed:", error?.message);
+  }
+}
+
 export async function getInventory(req, res) {
   try {
+    await syncReturnedStock();
     const [data, deviceCounts] = await Promise.all([
       getInventorySummary(),
       getInventoryDeviceCounts(adminId(req)),
@@ -49,6 +60,7 @@ export async function getInventory(req, res) {
 
 export async function getHistory(req, res) {
   try {
+    await syncReturnedStock();
     const sku = String(req.query.sku || "").trim() || undefined;
     const limit = Number(req.query.limit);
     const offset = Number(req.query.offset);
