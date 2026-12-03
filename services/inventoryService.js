@@ -573,13 +573,16 @@ export async function restockReturnedOrders({ db = pool } = {}) {
         "UPDATE inventory SET current_stock = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         [newStock, inv.id]
       );
+      // The live database allows one history line per order_number (the SALE line),
+      // so the RETURN line is linked by order_id only; the history list shows the
+      // order number from the orders table.
       await recordHistory(client, {
         inventory_id: inv.id,
         sku: inv.sku,
         quantity_change: qty,
         transaction_type: "RETURN",
         order_id: order.id,
-        order_number: order.order_number,
+        order_number: null,
         reason: RETURN_REASON,
         previous_stock: previousStock,
         new_stock: newStock,
@@ -765,9 +768,10 @@ export async function getInventoryHistory({ sku, limit = 50, offset = 0 } = {}) 
   params.push(lim, off);
 
   const { rows } = await query(
-    `SELECT h.*, a.full_name AS admin_name
+    `SELECT h.*, COALESCE(h.order_number, o.order_number) AS order_number, a.full_name AS admin_name
      FROM inventory_history h
      LEFT JOIN admins a ON a.id = h.admin_id
+     LEFT JOIN orders o ON o.id = h.order_id
      ${where}
      ORDER BY h.created_at DESC
      LIMIT ? OFFSET ?`,
