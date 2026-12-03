@@ -7,13 +7,13 @@ import {
   adjustStock,
   getInventoryHistory,
   getInventorySummary,
-  restockReturnedOrders,
+  reconcileStockWithOrders,
   listNotifications,
   markAllNotificationsRead,
   markNotificationRead,
   updateLowStockThreshold,
 } from "../services/inventoryService.js";
-import { getInventoryDeviceCounts } from "./dashboardController.js";
+import { fetchCommittedDeviceOrders, getInventoryDeviceCounts } from "./dashboardController.js";
 import { isMissingTableError } from "../lib/dbErrors.js";
 
 function adminId(req) {
@@ -21,13 +21,19 @@ function adminId(req) {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
-/** Put RTO / returned orders back into stock before showing the numbers. Never blocks the page. */
+/** Bring Inventory History in line with the top card before showing the numbers. Never blocks the page. */
+let syncRunning = null;
 async function syncReturnedStock() {
-  try {
-    await restockReturnedOrders();
-  } catch (error) {
-    console.error("Returned-stock sync failed:", error?.message);
+  if (!syncRunning) {
+    syncRunning = (async () => {
+      try {
+        await reconcileStockWithOrders(await fetchCommittedDeviceOrders());
+      } catch (error) {
+        console.error("Inventory sync failed:", error?.message);
+      }
+    })().finally(() => { syncRunning = null; });
   }
+  return syncRunning;
 }
 
 export async function getInventory(req, res) {

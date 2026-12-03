@@ -399,6 +399,56 @@ export async function fetchDeviceCounts({ from, to }) {
   return rows[0] || {};
 }
 
+/**
+ * Orders the Inventory top card counts as committed stock (Sold + Confirmed COD –
+ * Payment Pending), one row per order with its quantity. Same rule as the
+ * device_orders CTE in fetchDashboardStats: confirmed, not cancelled (incl. a
+ * CANCELLATION inventory line), not RTO / returned, not a test order, and COD or Paid.
+ * Inventory History is reconciled to this list so both "Remaining" numbers match.
+ */
+export async function fetchCommittedDeviceOrders() {
+  const columns = await readOrdersColumns();
+  const includeShipmentsTable = await hasShipmentsTable();
+  const includeInventoryHistory = await hasInventoryHistoryTable();
+  const shipmentsJoin = includeShipmentsTable
+    ? `LEFT JOIN shipments s ON s.order_id = o.id AND s.sequence_no = 1`
+    : "";
+  const shipmentsSelect = includeShipmentsTable
+    ? "s.fulfillment_status AS shipment_fulfillment_status, s.shipment_status AS shipment_tracking_status,"
+    : "";
+  const codExpr = codOrderPredicate(columns);
+  const deviceConfirmedExpr = deviceConfirmationPredicate(columns);
+  const cancelledExpr = cancellationPredicate(columns, "o", includeInventoryHistory, includeShipmentsTable);
+  const quantityExpr = columns.has("quantity") ? "quantity" : "0";
+  const paymentStatusExpr = columns.has("payment_status") ? "COALESCE(payment_status, '')" : "''";
+  const rtoStatuses = "'rto', 'returned'";
+  const rtoSignals = [];
+  if (columns.has("fulfillment_status")) rtoSignals.push(`LOWER(TRIM(COALESCE(fulfillment_status, ''))) IN (${rtoStatuses})`);
+  if (columns.has("shipment_status")) rtoSignals.push(`LOWER(COALESCE(shipment_status, '')) REGEXP '(^|[^a-z])rto([^a-z]|$)|return'`);
+  if (includeShipmentsTable) {
+    rtoSignals.push(`LOWER(TRIM(COALESCE(shipment_fulfillment_status, ''))) IN (${rtoStatuses})`);
+    rtoSignals.push(`LOWER(COALESCE(shipment_tracking_status, '')) REGEXP '(^|[^a-z])rto([^a-z]|$)|return'`);
+  }
+  const rtoOrderExpr = rtoSignals.length ? `(${rtoSignals.join(" OR ")})` : "FALSE";
+  const paidTestFilter = columns.has("is_test_order") ? "AND COALESCE(is_test_order, 0) = 0" : "";
+  const { rows } = await query(
+    `WITH order_rows AS (
+       SELECT o.*, ${shipmentsSelect} ${cancelledExpr} AS cancellation_evidence
+       FROM orders o
+       ${shipmentsJoin}
+     )
+     SELECT id, MAX(${quantityExpr}) AS quantity
+     FROM order_rows
+     WHERE NOT cancellation_evidence
+       AND ${deviceConfirmedExpr}
+       AND (${codExpr} OR LOWER(TRIM(${paymentStatusExpr})) = 'paid')
+       AND NOT ${rtoOrderExpr}
+       ${paidTestFilter}
+     GROUP BY id`
+  );
+  return rows.map((row) => ({ id: Number(row.id), quantity: Number(row.quantity) || 0 }));
+}
+
 async function fetchDashboardStats({ adminId, from, to }) {
   const columns = await readOrdersColumns();
   const includeViews = await hasAdminOrderViewsTable();

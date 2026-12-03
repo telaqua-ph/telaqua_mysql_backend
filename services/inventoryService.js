@@ -500,107 +500,175 @@ export async function undoInventoryForDeletedOrder(client, { orderId, quantity }
 }
 
 /*
- * RTO / returned orders: put their stock back with one "RETURN" line per order.
- * Uses the same RTO rule as the Inventory top card and the Dashboard
- * (order or first shipment marked rto / returned, or carrier text with RTO / return),
- * so "Remaining" on top and the stock in Inventory History stay in step.
- * Safe to run any number of times: an order whose SALE is already reversed
- * (CANCELLATION or RETURN) is skipped, and each order is re-checked under a lock.
+ * Keep Inventory History in step with the Inventory top card.
+ * The top card counts an order as using stock only when it is confirmed, not
+ * cancelled, not RTO / returned, not a test order, and COD or Paid
+ * (fetchCommittedDeviceOrders in dashboardController). For every order, the
+ * history's net units (−SALE +CANCELLATION +RETURN) are brought to that number:
+ *   - stock given back (+N): CANCELLATION for cancelled orders, RETURN for RTO,
+ *     test, not-confirmed and deleted orders (with a reason saying which);
+ *   - stock taken (−N): SALE when an order becomes confirmed / counted again.
+ * New lines are linked by order_id (order_number left empty, because the live
+ * database allows one history line per order_number); the list shows the number.
+ * Safe to run any number of times: each order is re-checked under a row lock.
  */
-const RETURN_REASON = "RTO / returned order – stock added back";
-const rtoOrderSql = (withShipments) => `(
-  LOWER(TRIM(COALESCE(o.fulfillment_status, ''))) IN ('rto', 'returned')
-  OR LOWER(COALESCE(o.shipment_status, '')) REGEXP '(^|[^a-z])rto([^a-z]|$)|return'
-  ${withShipments ? `OR EXISTS (
-    SELECT 1 FROM shipments s
-    WHERE s.order_id = o.id AND s.sequence_no = 1
-      AND (LOWER(TRIM(COALESCE(s.fulfillment_status, ''))) IN ('rto', 'returned')
-        OR LOWER(COALESCE(s.shipment_status, '')) REGEXP '(^|[^a-z])rto([^a-z]|$)|return')
-  )` : ""}
-)`;
+const STOCK_TYPES = "('SALE', 'CANCELLATION', 'RETURN')";
 
-async function findReturnedOrdersToRestock(db) {
+function reconcileReason(order, diff) {
+  if (diff < 0) {
+    return { type: "SALE", reason: "Order confirmed – stock deducted" };
+  }
+  if (!order) return { type: "RETURN", reason: "Order deleted – stock added back" };
+  if (order.is_cancelled) return { type: "CANCELLATION", reason: "Order cancelled – stock added back" };
+  if (order.is_rto) return { type: "RETURN", reason: "RTO / returned order – stock added back" };
+  if (order.is_test) return { type: "RETURN", reason: "Test order – not counted as sold" };
+  return { type: "RETURN", reason: "Order not confirmed – stock held until confirmed" };
+}
+
+async function loadOrderFlags(db, ids) {
+  if (!ids.length) return new Map();
+  const placeholders = ids.map(() => "?").join(",");
   const sql = (withShipments) => `
-    SELECT o.id, o.order_number, -SUM(h.quantity_change) AS net_units
-    FROM orders o
-    JOIN inventory_history h
-      ON h.order_id = o.id
-     AND h.sku = ?
-     AND h.transaction_type IN ('SALE', 'CANCELLATION', 'RETURN')
-    WHERE ${rtoOrderSql(withShipments)}
-    GROUP BY o.id, o.order_number
-    HAVING net_units > 0`;
+    SELECT o.id, o.order_number,
+      (LOWER(TRIM(COALESCE(o.order_status, ''))) IN ('cancelled', 'canceled')
+        OR LOWER(TRIM(COALESCE(o.fulfillment_status, ''))) IN ('cancelled', 'canceled')
+        OR LOWER(TRIM(COALESCE(o.shipment_status, ''))) IN ('cancelled', 'canceled')) AS is_cancelled,
+      (LOWER(TRIM(COALESCE(o.fulfillment_status, ''))) IN ('rto', 'returned')
+        OR LOWER(COALESCE(o.shipment_status, '')) REGEXP '(^|[^a-z])rto([^a-z]|$)|return'
+        ${withShipments ? `OR EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id AND s.sequence_no = 1
+          AND (LOWER(TRIM(COALESCE(s.fulfillment_status, ''))) IN ('rto', 'returned')
+            OR LOWER(COALESCE(s.shipment_status, '')) REGEXP '(^|[^a-z])rto([^a-z]|$)|return'))` : ""}) AS is_rto,
+      COALESCE(o.is_test_order, 0) = 1 AS is_test
+    FROM orders o WHERE o.id IN (${placeholders})`;
+  let rows;
   try {
-    return (await db.query(sql(true), [DEFAULT_PRODUCT_SKU])).rows;
+    rows = (await db.query(sql(true), ids)).rows;
   } catch (error) {
     if (!isMissingTableError(error)) throw error;
-    return (await db.query(sql(false), [DEFAULT_PRODUCT_SKU])).rows; // no shipments table
+    rows = (await db.query(sql(false), ids)).rows;
+  }
+  return new Map(rows.map((row) => [Number(row.id), {
+    order_number: row.order_number,
+    is_cancelled: Number(row.is_cancelled) === 1,
+    is_rto: Number(row.is_rto) === 1,
+    is_test: Number(row.is_test) === 1,
+  }]));
+}
+
+async function applyStockChange(db, { orderId, orderNumber, units, type, reason, recheck }) {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query("SELECT * FROM inventory WHERE sku = ? FOR UPDATE", [DEFAULT_PRODUCT_SKU]);
+    const inv = locked.rows[0];
+    if (!inv) { await client.query("ROLLBACK"); return 0; }
+    // Re-check under the lock so two page loads never apply the same change twice.
+    const change = await recheck(client);
+    if (!change) { await client.query("ROLLBACK"); return 0; }
+    const previousStock = Number(inv.current_stock);
+    const newStock = previousStock + change;
+    if (newStock < 0) { await client.query("ROLLBACK"); return 0; }
+    await client.query("UPDATE inventory SET current_stock = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", [newStock, inv.id]);
+    await recordHistory(client, {
+      inventory_id: inv.id,
+      sku: inv.sku,
+      quantity_change: change,
+      transaction_type: change < 0 ? "SALE" : type,
+      order_id: orderId,
+      order_number: null,
+      reason: orderNumber && !orderId ? `${reason} (${orderNumber})` : reason,
+      previous_stock: previousStock,
+      new_stock: newStock,
+      admin_id: null,
+    });
+    await applyAlertFlags(client, { ...inv, current_stock: newStock }, previousStock);
+    await client.query("COMMIT");
+    return change;
+  } catch (error) {
+    try { await client.query("ROLLBACK"); } catch { /* ignore */ }
+    console.error("Inventory reconcile failed:", orderId ?? "unlinked", error?.message);
+    return 0;
+  } finally {
+    client.release();
   }
 }
 
-export async function restockReturnedOrders({ db = pool } = {}) {
-  let candidates = [];
+/**
+ * @param {{ id: number, quantity: number }[]} committedOrders  from fetchCommittedDeviceOrders()
+ */
+export async function reconcileStockWithOrders(committedOrders, { db = pool } = {}) {
+  const committed = new Map((committedOrders || []).map((o) => [Number(o.id), Math.max(0, Number(o.quantity) || 0)]));
+  let rows = [];
   try {
-    candidates = await findReturnedOrdersToRestock(db);
+    rows = (await db.query(
+      `SELECT order_id, -SUM(quantity_change) AS net_units
+       FROM inventory_history
+       WHERE sku = ? AND transaction_type IN ${STOCK_TYPES}
+       GROUP BY order_id`,
+      [DEFAULT_PRODUCT_SKU]
+    )).rows;
   } catch (error) {
-    if (isMissingTableError(error)) return { restocked: 0, units: 0 };
+    if (isMissingTableError(error)) return { changed: 0, unitsIn: 0, unitsOut: 0 };
     throw error;
   }
-  let restocked = 0;
-  let units = 0;
-  for (const order of candidates) {
-    const client = await db.connect();
-    try {
-      await client.query("BEGIN");
-      const locked = await client.query(
-        "SELECT * FROM inventory WHERE sku = ? FOR UPDATE",
-        [DEFAULT_PRODUCT_SKU]
-      );
-      const inv = locked.rows[0];
-      if (!inv) { await client.query("ROLLBACK"); break; }
-      // Re-check under the lock so two page loads never add the same return twice.
-      const net = await client.query(
-        `SELECT -COALESCE(SUM(quantity_change), 0) AS net_units
-         FROM inventory_history
-         WHERE order_id = ? AND sku = ? AND transaction_type IN ('SALE', 'CANCELLATION', 'RETURN')`,
-        [order.id, DEFAULT_PRODUCT_SKU]
-      );
-      const qty = Number(net.rows[0]?.net_units || 0);
-      if (!(Number.isInteger(qty) && qty > 0)) { await client.query("ROLLBACK"); continue; }
-      const previousStock = Number(inv.current_stock);
-      const newStock = previousStock + qty;
-      await client.query(
-        "UPDATE inventory SET current_stock = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        [newStock, inv.id]
-      );
-      // The live database allows one history line per order_number (the SALE line),
-      // so the RETURN line is linked by order_id only; the history list shows the
-      // order number from the orders table.
-      await recordHistory(client, {
-        inventory_id: inv.id,
-        sku: inv.sku,
-        quantity_change: qty,
-        transaction_type: "RETURN",
-        order_id: order.id,
-        order_number: null,
-        reason: RETURN_REASON,
-        previous_stock: previousStock,
-        new_stock: newStock,
-        admin_id: null,
-      });
-      await applyAlertFlags(client, { ...inv, current_stock: newStock }, previousStock);
-      await client.query("COMMIT");
-      restocked += 1;
-      units += qty;
-    } catch (error) {
-      try { await client.query("ROLLBACK"); } catch { /* ignore */ }
-      console.error("Restock returned order failed:", order.id, error?.message);
-    } finally {
-      client.release();
+  const net = new Map();
+  let unlinkedNet = 0;
+  for (const row of rows) {
+    if (row.order_id == null) unlinkedNet = Number(row.net_units) || 0;
+    else net.set(Number(row.order_id), Number(row.net_units) || 0);
+  }
+  const ids = [...new Set([...net.keys(), ...committed.keys()])]
+    .filter((id) => (committed.get(id) || 0) !== (net.get(id) || 0));
+  const flags = await loadOrderFlags(db, ids);
+
+  let changed = 0, unitsIn = 0, unitsOut = 0;
+  for (const id of ids) {
+    const desired = committed.get(id) || 0;
+    const diff = (net.get(id) || 0) - desired; // >0: give stock back, <0: take stock
+    const order = flags.get(id) || null;
+    const { type, reason } = reconcileReason(order, diff);
+    const applied = await applyStockChange(db, {
+      orderId: id,
+      orderNumber: order?.order_number,
+      type,
+      reason,
+      recheck: async (client) => {
+        const current = await client.query(
+          `SELECT -COALESCE(SUM(quantity_change), 0) AS net_units FROM inventory_history
+           WHERE order_id = ? AND sku = ? AND transaction_type IN ${STOCK_TYPES}`,
+          [id, DEFAULT_PRODUCT_SKU]
+        );
+        return (Number(current.rows[0]?.net_units) || 0) - desired; // +N back to stock, −N out
+      },
+    });
+    if (applied) {
+      changed += 1;
+      if (applied > 0) unitsIn += applied; else unitsOut += -applied;
     }
   }
-  if (restocked) console.log("Returned orders restocked:", { restocked, units });
-  return { restocked, units };
+
+  // History lines whose order no longer exists (order_id emptied): give their stock back once.
+  if (unlinkedNet > 0) {
+    const applied = await applyStockChange(db, {
+      orderId: null,
+      orderNumber: null,
+      type: "RETURN",
+      reason: "Deleted orders – stock added back",
+      recheck: async (client) => {
+        const current = await client.query(
+          `SELECT -COALESCE(SUM(quantity_change), 0) AS net_units FROM inventory_history
+           WHERE order_id IS NULL AND sku = ? AND transaction_type IN ${STOCK_TYPES}`,
+          [DEFAULT_PRODUCT_SKU]
+        );
+        const left = Number(current.rows[0]?.net_units) || 0;
+        return left > 0 ? left : 0;
+      },
+    });
+    if (applied) { changed += 1; unitsIn += applied; }
+  }
+
+  if (changed) console.log("Inventory reconciled with orders:", { changed, unitsIn, unitsOut });
+  return { changed, unitsIn, unitsOut };
 }
 
 async function aggregateSold(sku) {
