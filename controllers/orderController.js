@@ -1322,6 +1322,41 @@ export async function updateOrderPurchasedOn(req, res) {
   }
 }
 
+/**
+ * PATCH /api/orders/:id/promo-code — staff correct the promo code shown on an
+ * order (e.g. a coupon given on the phone). Changes only the code on record:
+ * the order amounts, invoice and payments stay as they are. An empty value
+ * removes the code. The Activity Log records the old and new code.
+ */
+export async function updateOrderPromoCode(req, res) {
+  if (!currentAdminId(req)) {
+    return res.status(401).json({ success: false, message: "Unauthorized" });
+  }
+  const id = parseOrderId(req.params.id);
+  if (!id) return res.status(400).json({ success: false, message: "Invalid order id" });
+
+  const raw = String(req.body?.promo_code ?? "").trim();
+  const promoCode = raw ? normalizePromoCode(raw) : null;
+  if (raw && (!promoCode || !/^[A-Z0-9_-]{2,40}$/.test(promoCode))) {
+    return res.status(400).json({
+      success: false,
+      message: "Promo code can use only letters, numbers, - and _ (2 to 40 characters).",
+    });
+  }
+
+  try {
+    const { rows: found } = await query(`SELECT id FROM orders WHERE id = ?`, [id]);
+    if (!found[0]) return res.status(404).json({ success: false, message: "Order not found" });
+    await query(`UPDATE orders SET promo_code = ? WHERE id = ?`, [promoCode, id]);
+    const { rows } = await query(`SELECT * FROM orders WHERE id = ?`, [id]);
+    const { invoice_access_token_hash: _hash, invoice_attempt_token: _attempt, ...order } = rows[0] || {};
+    return res.status(200).json({ success: true, order });
+  } catch (error) {
+    console.error("Promo code update failed:", { id, message: error?.message });
+    return res.status(500).json({ success: false, message: "Unable to update the promo code." });
+  }
+}
+
 export async function createManualCodOrder(req, res) {
   const adminId = currentAdminId(req);
   if (!adminId) {
