@@ -72,13 +72,35 @@ export async function loadOrderForFulfillment(orderId) {
     // Databases without the COD advance migration still load the order.
     if (error?.code !== "ER_BAD_FIELD_ERROR" || !/cod_a/i.test(String(error?.message))) throw error;
     const { rows } = await query(ORDER_SELECT, [orderId]);
-    return rows[0] || null;
+    return rows[0] ? withInvoiceDates(rows[0]) : null;
+  }
+}
+
+/**
+ * Dates the invoice date is chosen from (see invoiceDateFor in
+ * localInvoicePdfService.js): the order date, and Purchased On for Offline
+ * Sold orders. Loaded separately because purchased_on may not exist yet.
+ */
+async function withInvoiceDates(order) {
+  if (!order?.id) return order;
+  try {
+    const { rows } = await query("SELECT created_at FROM orders WHERE id = ? LIMIT 1", [order.id]);
+    order = { ...order, ...(rows[0] || {}) };
+  } catch {
+    // keep the order as loaded
+  }
+  try {
+    const { rows } = await query("SELECT purchased_on FROM orders WHERE id = ? LIMIT 1", [order.id]);
+    return { ...order, ...(rows[0] || {}) };
+  } catch {
+    return order; // column not added yet = no Offline Sold orders
   }
 }
 
 /** Manual prepaid orders (Add Order → Prepaid): add the UTR / transaction ID if the columns exist. */
 async function withManualPayment(order) {
   if (!order) return order;
+  order = await withInvoiceDates(order);
   try {
     const { rows } = await query(
       "SELECT manual_payment_reference, manual_payment_method FROM orders WHERE id = ? LIMIT 1",

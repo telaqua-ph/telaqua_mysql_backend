@@ -35,6 +35,24 @@ function cell(doc, text, x, y, width, options = {}) {
 }
 
 /** Generate an invoice PDF when Swipe PDF retrieval is unavailable. */
+/**
+ * Invoice date = the date of the sale, never the day the invoice was downloaded:
+ *   Offline Sold (cash / QR)  → Purchased On
+ *   COD (paid or pending)     → order date
+ *   Online / prepaid paid     → payment date
+ * Older rows without these dates fall back to the order date, then the
+ * payment date, then the stored invoice date.
+ */
+export function invoiceDateFor(order = {}) {
+  const purchasedOn = String(order.purchased_on || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(purchasedOn)) return `${purchasedOn}T00:00:00+05:30`;
+  const mode = `${order.payment_mode || ""} ${order.payment_method || ""}`.toLowerCase();
+  const isCod = /\bcod\b|cash on delivery/.test(mode);
+  const paid = String(order.payment_status || "").trim().toLowerCase() === "paid";
+  if (!isCod && paid && order.payment_date) return order.payment_date;
+  return order.created_at || order.payment_date || order.invoice_generated_at || null;
+}
+
 export async function generateLocalInvoicePdf(order) {
   const chunks = [];
   const doc = new PDFDocument({ size: "A4", margin: 45, info: {
@@ -123,7 +141,7 @@ export async function generateLocalInvoicePdf(order) {
   doc.text(String(resolveOrderEmail(order.email, order.phone) || ""), 45, doc.y + 2, { width: 280 });
 
   cell(doc, "Invoice date", 355, 140, 90, { bold: true });
-  cell(doc, date(order.payment_date || order.invoice_generated_at), 445, 140, 105, { align: "right" });
+  cell(doc, date(invoiceDateFor(order)), 445, 140, 105, { align: "right" });
   cell(doc, "Order", 355, 159, 90, { bold: true });
   cell(doc, order.order_number || order.id, 445, 159, 105, { align: "right" });
   cell(doc, "Payment", 355, 178, 90, { bold: true });
