@@ -5,7 +5,8 @@
  */
 import { pool } from "../config/db.js";
 
-export const PREPAID_DISCOUNT_PER_UNIT = 300;
+// 5 Dec 2026: same price for prepaid and COD (₹1,799) — no prepaid discount.
+export const PREPAID_DISCOUNT_PER_UNIT = 0;
 
 function round2(value) {
   return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
