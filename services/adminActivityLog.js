@@ -48,6 +48,8 @@ const ROUTES = [
   { m: "PATCH", p: /^\/orders\/(\d+)\/purchased-on$/, action: "purchased_on_changed", label: "Changed purchased-on date", orderFrom: "path", snap: "o" },
   { m: "PATCH", p: /^\/orders\/(\d+)\/promo-code$/, action: "order_promo_code_changed", label: "Changed order promo code", orderFrom: "path", snap: "o" },
   { m: "PATCH", p: /^\/orders\/(\d+)\/delivery-details$/, action: "delivery_details_edited", label: "Edited delivery details", orderFrom: "path", snap: "o" },
+  { m: "POST", p: /^\/prebook-leads\/(\d+)\/confirm$/, action: "prebook_booking_confirmed", label: "Confirmed pre-booking", entity: "prebook_lead" },
+  { m: "PATCH", p: /^\/orders\/(\d+)\/sachet-addon$/, action: "sachet_addon_changed", label: "Changed sachet add-on", orderFrom: "path", snap: "o" },
   { m: "PUT", p: /^\/orders\/(\d+)$/, action: "order_updated", label: "Updated order", orderFrom: "path", snap: "osi" },
   { m: "DELETE", p: /^\/orders\/(\d+)$/, action: "order_deleted", label: "Deleted order", orderFrom: "path", snap: "osi" },
   { m: "DELETE", p: /^\/orders\/cod-advance\/unpaid\/([^/]+)$/, action: "unpaid_cod_checkout_deleted", label: "Deleted unpaid COD checkout", entity: "cod_checkout" },

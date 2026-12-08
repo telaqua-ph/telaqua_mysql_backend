@@ -13,7 +13,8 @@ import {
   markNotificationRead,
   updateLowStockThreshold,
 } from "../services/inventoryService.js";
-import { fetchCommittedDeviceOrders, getInventoryDeviceCounts } from "./dashboardController.js";
+import { fetchCommittedDeviceOrders, fetchDeviceCounts, getInventoryDeviceCounts } from "./dashboardController.js";
+import { PH_METER_SKU, SACHET_SKU, getProduct } from "../services/productCatalog.js";
 import { isMissingTableError } from "../lib/dbErrors.js";
 
 function adminId(req) {
@@ -31,6 +32,13 @@ async function syncReturnedStock() {
       } catch (error) {
         console.error("Inventory sync failed:", error?.message);
       }
+      // Sachets get the same treatment (cancelled / RTO / test orders give stock back),
+      // but only once their stock row exists (sql/add_product_sku.sql).
+      try {
+        await reconcileStockWithOrders(await fetchCommittedDeviceOrders({ sku: SACHET_SKU }), { sku: SACHET_SKU });
+      } catch (error) {
+        console.error("Sachet inventory sync failed:", error?.message);
+      }
     })().finally(() => { syncRunning = null; });
   }
   return syncRunning;
@@ -46,11 +54,48 @@ export async function getInventory(req, res) {
     // Sold = Revenue's "All-time Devices Sold" (paid) + confirmed COD devices
     // still Payment Pending. Cancelled and RTO orders are excluded from both.
     // Remaining is intentionally derived from the unchanged total stock.
+    // The top cards (totals) stay pH meter only, exactly as before sachets existed.
+    const meterItems = data.items.filter((item) => item.sku !== SACHET_SKU);
+    data.totals.total_stock = meterItems.reduce((sum, item) => sum + Number(item.total_stock || 0), 0);
+    data.totals.low_stock_count = meterItems.filter((item) => item.status === "LOW_STOCK").length;
     const committed = deviceCounts.paidSold + deviceCounts.codPending;
     data.totals.paid_sold = deviceCounts.paidSold;
     data.totals.cod_payment_pending = deviceCounts.codPending;
     data.totals.sold = committed;
     data.totals.remaining = Number(data.totals.total_stock || 0) - committed;
+
+    // One set of cards per product for the Inventory page.
+    const products = [{
+      sku: PH_METER_SKU,
+      product_name: meterItems.find((item) => item.sku === PH_METER_SKU)?.product_name || getProduct(PH_METER_SKU).name,
+      ...data.totals,
+    }];
+    const sachetItem = data.items.find((item) => item.sku === SACHET_SKU);
+    if (sachetItem) {
+      let paid = 0;
+      let codPending = 0;
+      try {
+        const counts = await fetchDeviceCounts({ from: null, to: null, sku: SACHET_SKU });
+        paid = Number(counts.devices_sold || 0);
+        codPending = Number(counts.cod_pending_devices || 0);
+      } catch (error) {
+        console.error("Sachet counts failed:", error?.message);
+      }
+      const sachetCommitted = paid + codPending;
+      products.push({
+        sku: SACHET_SKU,
+        product_name: sachetItem.product_name,
+        total_stock: Number(sachetItem.total_stock || 0),
+        paid_sold: paid,
+        cod_payment_pending: codPending,
+        sold: sachetCommitted,
+        remaining: Number(sachetItem.total_stock || 0) - sachetCommitted,
+        low_stock_count: sachetItem.status === "LOW_STOCK" ? 1 : 0,
+        low_stock_threshold: sachetItem.low_stock_threshold,
+        status: sachetItem.status,
+      });
+    }
+    data.products = products;
     return res.status(200).json({ success: true, ...data });
   } catch (err) {
     console.error("GET inventory error:", err?.message);

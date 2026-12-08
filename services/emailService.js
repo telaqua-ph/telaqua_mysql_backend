@@ -99,3 +99,41 @@ export async function sendInventoryAlertEmail({
     return { sent: false, reason: err?.message };
   }
 }
+
+/**
+ * New pre-book enquiry → sales team.
+ * Goes to SALES_TEAM_EMAIL (comma-separated allowed), falling back to ADMIN_ALERT_EMAIL.
+ * Failures are logged; never throw to callers.
+ */
+export async function sendPrebookLeadEmail({ productName, customerName, phone, email, address, createdAt }) {
+  const transporter = await getTransporter();
+  const to = (process.env.SALES_TEAM_EMAIL || process.env.ADMIN_ALERT_EMAIL || "").trim();
+  if (!transporter || !to) {
+    console.warn("Pre-book email skipped: SMTP / SALES_TEAM_EMAIL not configured");
+    return { sent: false, reason: "not_configured" };
+  }
+  const from = process.env.SMTP_FROM?.trim() || process.env.SMTP_USER?.trim() || "noreply@telaqua.in";
+  const lines = [
+    `New pre-book enquiry: ${productName}`,
+    "",
+    `Name: ${customerName}`,
+    `Phone: ${phone}`,
+    `Email: ${email || "—"}`,
+    `Address: ${address || "—"}`,
+    `Received: ${new Date(createdAt || Date.now()).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}`,
+    "",
+    "See Admin → Prebook Leads.",
+  ];
+  try {
+    await transporter.sendMail({
+      from,
+      to,
+      subject: `📝 New pre-book: ${productName} — ${customerName}`,
+      text: lines.join("\n"),
+    });
+    return { sent: true };
+  } catch (error) {
+    console.error("Pre-book email failed:", error?.message);
+    return { sent: false, reason: "send_failed" };
+  }
+}

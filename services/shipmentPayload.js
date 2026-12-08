@@ -7,6 +7,7 @@
 import { DELHIVERY_SHIPPING_MODE } from "../config/delhiveryConfig.js";
 import { codCollectableAmount } from "../lib/codPartialPayment.js";
 import { isCodOrder } from "./paymentMode.js";
+import { shippingProductFor } from "./productCatalog.js";
 
 const clean = (value) =>
   String(value ?? "")
@@ -22,7 +23,8 @@ function paymentModeOf(order) {
   return isCodOrder(order) ? "COD" : "Pre-paid";
 }
 
-export function buildShipmentPayload(order, shipment, warehouse, product) {
+export function buildShipmentPayload(order, shipment, warehouse, baseProduct) {
+  const product = shippingProductFor(order, baseProduct);
   const quantity = Math.max(1, Number(order.quantity) || 1);
   const paymentMode = paymentModeOf(order);
   const totalAmount = Number(order.final_total ?? order.total_amount);

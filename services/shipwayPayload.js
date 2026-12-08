@@ -1,5 +1,6 @@
 import { getShipwayConfig } from "../config/shipwayConfig.js";
 import { isCodOrder } from "./paymentMode.js";
+import { shippingProductFor } from "./productCatalog.js";
 import { codCollectableAmount, isCodPartialPaidOrder } from "../lib/codPartialPayment.js";
 
 const DEFAULT_PRODUCT_SKU = "telaqua-ph-meter";
@@ -11,7 +12,8 @@ const splitName = (name) => {
 };
 
 /** Build Shipway v2orders payload solely from stored order data and product defaults. */
-export function buildShipwayPayload(order, product, { carrierId } = {}) {
+export function buildShipwayPayload(order, baseProduct, { carrierId } = {}) {
+  const product = shippingProductFor(order, baseProduct);
   const config = getShipwayConfig();
   const quantity = Math.max(1, Number(order.quantity) || 1);
   const total = Number(order.final_total ?? order.total_amount);
@@ -44,7 +46,7 @@ export function buildShipwayPayload(order, product, { carrierId } = {}) {
     return_warehouse_id: config.returnWarehouseId,
     products: [{
       product: text(product.name) || "Tel-Aqua Product",
-      product_code: text(process.env.TELAQUA_PRODUCT_SKU) || DEFAULT_PRODUCT_SKU,
+      product_code: product.sku || text(process.env.TELAQUA_PRODUCT_SKU) || DEFAULT_PRODUCT_SKU,
       product_quantity: String(quantity),
       price: String(Number.isFinite(unitPrice) && unitPrice > 0 ? unitPrice : total / quantity),
       discount: "0",

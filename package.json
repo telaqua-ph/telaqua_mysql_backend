@@ -23,6 +23,7 @@
     "migrate:delhivery": "node scripts/migrate-delhivery-logistics.js",
     "migrate:shipway": "node scripts/migrate-shipway-logistics.js",
     "migrate:payment-mode": "node scripts/migrate-payment-mode.js",
+    "migrate:product-sku": "node scripts/migrate-product-sku.js",
     "migrate:admin-web-push": "node scripts/migrate-admin-web-push.js",
     "migrate:cod-advance-fee": "node scripts/migrate-cod-advance-fee.js",
     "migrate:checkout-leads": "node scripts/migrate-checkout-leads.js",

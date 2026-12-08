@@ -32,6 +32,9 @@ const mysqlPool = mysql.createPool({
   password: dbPassword,
   // Match the utf8mb4 tables. Unicode collation is the mysql2 default; keep it explicit.
   charset: "UTF8MB4_UNICODE_CI",
+  // The database clock is UTC. Read and write dates as UTC on every machine, so a
+  // laptop set to India time does not shift order times by 5h30 (hosted server is UTC already).
+  timezone: "Z",
   waitForConnections: true,
   connectionLimit: Number(process.env.DB_POOL_MAX) || 10,
   queueLimit: 0,

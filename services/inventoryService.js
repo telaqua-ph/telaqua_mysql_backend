@@ -6,13 +6,26 @@
 import { pool, query } from "../config/db.js";
 import { isMissingTableError } from "../lib/dbErrors.js";
 import { sendInventoryAlertEmail } from "./emailService.js";
+import { getProduct, PH_METER_SKU, stockUnitsFor } from "./productCatalog.js";
 
-export const DEFAULT_PRODUCT_SKU = "telaqua-ph-meter";
+export const DEFAULT_PRODUCT_SKU = PH_METER_SKU;
 
-function defaultProductName() {
-  return (
-    process.env.TELAQUA_PRODUCT_NAME?.trim() || "Tel-Aqua pH Meter"
-  );
+function defaultProductName(sku = DEFAULT_PRODUCT_SKU) {
+  return getProduct(sku).name;
+}
+
+/** Which product's stock an order uses. Orders without a sku column/value are pH meter orders. */
+async function skuForOrder(client, orderId) {
+  if (!orderId) return DEFAULT_PRODUCT_SKU;
+  try {
+    const { rows } = await client.query(`SELECT sku FROM orders WHERE id = ? LIMIT 1`, [orderId]);
+    return String(rows[0]?.sku || "").trim() || DEFAULT_PRODUCT_SKU;
+  } catch (error) {
+    if (error?.code === "ER_BAD_FIELD_ERROR" || /Unknown column/i.test(String(error?.message || ""))) {
+      return DEFAULT_PRODUCT_SKU;
+    }
+    throw error;
+  }
 }
 
 function isMissingInventoryTable(err) {
@@ -87,7 +100,7 @@ async function ensureInventoryRow(client) {
   return inserted.rows[0];
 }
 
-async function recordHistory(client, row) {
+export async function recordHistory(client, row) {
   const values = [
     row.inventory_id,
     row.sku,
@@ -150,7 +163,7 @@ async function createNotification(client, row, type) {
   };
 }
 
-async function applyAlertFlags(client, inventoryRow, previousStock) {
+export async function applyAlertFlags(client, inventoryRow, previousStock) {
   const pendingEmails = [];
   const prev = Number(previousStock);
   const next = Number(inventoryRow.current_stock);
@@ -252,12 +265,15 @@ export async function assertStockAvailable(quantity, sku = DEFAULT_PRODUCT_SKU) 
     if (available === null) {
       return { ok: true, available: null, inventoryConfigured: false };
     }
-    if (qty > available) {
+    // Sachet stock is counted in single sachets (3 per pack); answer in items.
+    const perItem = stockUnitsFor(sku, 1);
+    const availableItems = Math.floor(available / perItem);
+    if (qty > availableItems) {
       return {
         ok: false,
-        available,
-        message: `Insufficient stock. Only ${available} unit${
-          available === 1 ? "" : "s"
+        available: availableItems,
+        message: `Insufficient stock. Only ${availableItems} unit${
+          availableItems === 1 ? "" : "s"
         } available.`,
       };
     }
@@ -268,12 +284,18 @@ export async function assertStockAvailable(quantity, sku = DEFAULT_PRODUCT_SKU) 
   }
 }
 
-async function findExistingHistory(client, orderId, transactionType) {
+/* With sachet add-ons an order can have stock lines for two products, so the
+ * lookup is per product (sku). Without a sku it keeps the old behaviour. */
+async function findExistingHistory(client, orderId, transactionType, sku = null) {
   const { rows } = await client.query(
-    `SELECT id FROM inventory_history
-     WHERE order_id = ? AND transaction_type = ?
-     LIMIT 1`,
-    [orderId, transactionType]
+    sku
+      ? `SELECT id, sku FROM inventory_history
+         WHERE order_id = ? AND transaction_type = ? AND sku = ?
+         LIMIT 1`
+      : `SELECT id, sku FROM inventory_history
+         WHERE order_id = ? AND transaction_type = ?
+         LIMIT 1`,
+    sku ? [orderId, transactionType, sku] : [orderId, transactionType]
   );
   return rows[0] || null;
 }
@@ -282,7 +304,7 @@ async function insertInventoryIfMissing(client, sku) {
   const inserted = await client.query(
     `INSERT INTO inventory (sku, product_name, current_stock, low_stock_threshold)
      VALUES (?, ?, 0, 10)`,
-    [sku, defaultProductName()]
+    [sku, defaultProductName(sku)]
   );
   const { rows } = await client.query(
     `SELECT * FROM inventory WHERE id = ? LIMIT 1`,
@@ -298,6 +320,7 @@ export async function deductStockForSale(client, {
   isTestOrder = false,
   reason = null,
   historyAt = null,
+  sku = null,
 }) {
   if (isTestOrder) {
     return { status: "skipped", reason: "test_order", pendingEmails: [] };
@@ -308,30 +331,32 @@ export async function deductStockForSale(client, {
     throw new Error("INVALID_ORDER_QUANTITY");
   }
 
-  const existing = await findExistingHistory(client, orderId, "SALE");
+  const stockSku = sku || await skuForOrder(client, orderId);
+  const units = stockUnitsFor(stockSku, qty); // sachet packs → single sachets
+  const existing = await findExistingHistory(client, orderId, "SALE", stockSku);
   if (existing) {
     return { status: "already_deducted", pendingEmails: [] };
   }
 
   const locked = await client.query(
     `SELECT * FROM inventory WHERE sku = ? FOR UPDATE`,
-    [DEFAULT_PRODUCT_SKU]
+    [stockSku]
   );
   let inv = locked.rows[0];
   if (!inv) {
-    inv = await insertInventoryIfMissing(client, DEFAULT_PRODUCT_SKU);
+    inv = await insertInventoryIfMissing(client, stockSku);
   }
 
-  if (inv.current_stock < qty) {
+  if (inv.current_stock < units) {
     return {
       status: "insufficient_stock",
-      available: inv.current_stock,
+      available: Math.floor(inv.current_stock / stockUnitsFor(stockSku, 1)),
       pendingEmails: [],
     };
   }
 
   const previousStock = inv.current_stock;
-  const newStock = previousStock - qty;
+  const newStock = previousStock - units;
 
   await client.query(
     `UPDATE inventory
@@ -343,7 +368,7 @@ export async function deductStockForSale(client, {
   await recordHistory(client, {
     inventory_id: inv.id,
     sku: inv.sku,
-    quantity_change: -qty,
+    quantity_change: -units,
     transaction_type: "SALE",
     order_id: orderId,
     order_number: orderNumber,
@@ -375,7 +400,10 @@ export async function restoreStockForCancellation(client, {
     return { status: "skipped", reason: "invalid_quantity", pendingEmails: [] };
   }
 
-  const hadSale = await findExistingHistory(client, orderId, "SALE");
+  // The order's own product. A sachet add-on on the same order is given back by
+  // the inventory sync, which knows the add-on quantity.
+  const orderSku = await skuForOrder(client, orderId);
+  const hadSale = await findExistingHistory(client, orderId, "SALE", orderSku);
   if (!hadSale) {
     return { status: "skipped", reason: "no_prior_sale", pendingEmails: [] };
   }
@@ -383,23 +411,26 @@ export async function restoreStockForCancellation(client, {
   const existingRestore = await findExistingHistory(
     client,
     orderId,
-    "CANCELLATION"
-  ) || await findExistingHistory(client, orderId, "RETURN");
+    "CANCELLATION",
+    orderSku
+  ) || await findExistingHistory(client, orderId, "RETURN", orderSku);
   if (existingRestore) {
     return { status: "already_restored", pendingEmails: [] };
   }
 
+  // Give the units back to the product they were taken from.
   const locked = await client.query(
     `SELECT * FROM inventory WHERE sku = ? FOR UPDATE`,
-    [DEFAULT_PRODUCT_SKU]
+    [hadSale.sku || DEFAULT_PRODUCT_SKU]
   );
   const inv = locked.rows[0];
   if (!inv) {
     return { status: "skipped", reason: "no_inventory", pendingEmails: [] };
   }
 
+  const units = stockUnitsFor(orderSku, qty);
   const previousStock = inv.current_stock;
-  const newStock = previousStock + qty;
+  const newStock = previousStock + units;
 
   await client.query(
     `UPDATE inventory
@@ -411,7 +442,7 @@ export async function restoreStockForCancellation(client, {
   await recordHistory(client, {
     inventory_id: inv.id,
     sku: inv.sku,
-    quantity_change: qty,
+    quantity_change: units,
     transaction_type: "CANCELLATION",
     order_id: orderId,
     order_number: orderNumber,
@@ -441,7 +472,7 @@ export async function undoInventoryForDeletedOrder(client, { orderId, quantity }
   let rows = [];
   try {
     const found = await client.query(
-      `SELECT transaction_type, quantity_change
+      `SELECT transaction_type, quantity_change, sku
        FROM inventory_history
        WHERE order_id = ?
          AND transaction_type IN ('SALE', 'CANCELLATION', 'RETURN')`,
@@ -453,39 +484,37 @@ export async function undoInventoryForDeletedOrder(client, { orderId, quantity }
     throw error;
   }
 
-  const sale = rows.find((row) => String(row.transaction_type).toUpperCase() === "SALE");
-  const alreadyReversed = rows.some((row) => {
-    const type = String(row.transaction_type).toUpperCase();
-    return type === "CANCELLATION" || type === "RETURN";
-  });
-
-  if (sale && !alreadyReversed) {
-    const fromHistory = Math.abs(Number(sale.quantity_change));
-    const requested = Number(quantity);
-    const qty = Number.isInteger(fromHistory) && fromHistory > 0
-      ? fromHistory
-      : requested;
-    if (Number.isInteger(qty) && qty > 0) {
-      try {
-        const locked = await client.query(
-          `SELECT id, current_stock FROM inventory WHERE sku = ? FOR UPDATE`,
-          [DEFAULT_PRODUCT_SKU]
-        );
-        const inv = locked.rows[0];
-        if (inv) {
-          const previousStock = Number(inv.current_stock);
-          if (Number.isFinite(previousStock)) {
-            await client.query(
-              `UPDATE inventory
-               SET current_stock = ?, updated_at = CURRENT_TIMESTAMP
-               WHERE id = ?`,
-              [previousStock + qty, inv.id]
-            );
-          }
+  // Give back, per product, whatever this order still holds (SALE minus any
+  // CANCELLATION / RETURN already written). Covers the order's own product and
+  // a sachet add-on on the same order.
+  const netBySku = new Map();
+  for (const row of rows) {
+    const key = row.sku || DEFAULT_PRODUCT_SKU;
+    netBySku.set(key, (netBySku.get(key) || 0) - Number(row.quantity_change || 0));
+  }
+  let restored = false;
+  for (const [stockSku, held] of netBySku) {
+    if (!(held > 0)) continue;
+    try {
+      const locked = await client.query(
+        `SELECT id, current_stock FROM inventory WHERE sku = ? FOR UPDATE`,
+        [stockSku]
+      );
+      const inv = locked.rows[0];
+      if (inv) {
+        const previousStock = Number(inv.current_stock);
+        if (Number.isFinite(previousStock)) {
+          await client.query(
+            `UPDATE inventory
+             SET current_stock = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            [previousStock + held, inv.id]
+          );
+          restored = true;
         }
-      } catch (error) {
-        if (!isMissingTableError(error)) throw error;
       }
+    } catch (error) {
+      if (!isMissingTableError(error)) throw error;
     }
   }
 
@@ -496,7 +525,7 @@ export async function undoInventoryForDeletedOrder(client, { orderId, quantity }
     throw error;
   }
 
-  return { status: sale && !alreadyReversed ? "restored" : "cleared" };
+  return { status: restored ? "restored" : "cleared" };
 }
 
 /*
@@ -555,11 +584,11 @@ async function loadOrderFlags(db, ids) {
   }]));
 }
 
-async function applyStockChange(db, { orderId, orderNumber, units, type, reason, recheck }) {
+async function applyStockChange(db, { orderId, orderNumber, units, type, reason, recheck, sku = DEFAULT_PRODUCT_SKU }) {
   const client = await db.connect();
   try {
     await client.query("BEGIN");
-    const locked = await client.query("SELECT * FROM inventory WHERE sku = ? FOR UPDATE", [DEFAULT_PRODUCT_SKU]);
+    const locked = await client.query("SELECT * FROM inventory WHERE sku = ? FOR UPDATE", [sku]);
     const inv = locked.rows[0];
     if (!inv) { await client.query("ROLLBACK"); return 0; }
     // Re-check under the lock so two page loads never apply the same change twice.
@@ -596,7 +625,7 @@ async function applyStockChange(db, { orderId, orderNumber, units, type, reason,
 /**
  * @param {{ id: number, quantity: number }[]} committedOrders  from fetchCommittedDeviceOrders()
  */
-export async function reconcileStockWithOrders(committedOrders, { db = pool } = {}) {
+export async function reconcileStockWithOrders(committedOrders, { db = pool, sku = DEFAULT_PRODUCT_SKU } = {}) {
   const committed = new Map((committedOrders || []).map((o) => [Number(o.id), Math.max(0, Number(o.quantity) || 0)]));
   let rows = [];
   try {
@@ -605,7 +634,7 @@ export async function reconcileStockWithOrders(committedOrders, { db = pool } = 
        FROM inventory_history
        WHERE sku = ? AND transaction_type IN ${STOCK_TYPES}
        GROUP BY order_id`,
-      [DEFAULT_PRODUCT_SKU]
+      [sku]
     )).rows;
   } catch (error) {
     if (isMissingTableError(error)) return { changed: 0, unitsIn: 0, unitsOut: 0 };
@@ -628,6 +657,7 @@ export async function reconcileStockWithOrders(committedOrders, { db = pool } = 
     const order = flags.get(id) || null;
     const { type, reason } = reconcileReason(order, diff);
     const applied = await applyStockChange(db, {
+      sku,
       orderId: id,
       orderNumber: order?.order_number,
       type,
@@ -636,7 +666,7 @@ export async function reconcileStockWithOrders(committedOrders, { db = pool } = 
         const current = await client.query(
           `SELECT -COALESCE(SUM(quantity_change), 0) AS net_units FROM inventory_history
            WHERE order_id = ? AND sku = ? AND transaction_type IN ${STOCK_TYPES}`,
-          [id, DEFAULT_PRODUCT_SKU]
+          [id, sku]
         );
         return (Number(current.rows[0]?.net_units) || 0) - desired; // +N back to stock, −N out
       },
@@ -650,6 +680,7 @@ export async function reconcileStockWithOrders(committedOrders, { db = pool } = 
   // History lines whose order no longer exists (order_id emptied): give their stock back once.
   if (unlinkedNet > 0) {
     const applied = await applyStockChange(db, {
+      sku,
       orderId: null,
       orderNumber: null,
       type: "RETURN",
@@ -658,7 +689,7 @@ export async function reconcileStockWithOrders(committedOrders, { db = pool } = 
         const current = await client.query(
           `SELECT -COALESCE(SUM(quantity_change), 0) AS net_units FROM inventory_history
            WHERE order_id IS NULL AND sku = ? AND transaction_type IN ${STOCK_TYPES}`,
-          [DEFAULT_PRODUCT_SKU]
+          [sku]
         );
         const left = Number(current.rows[0]?.net_units) || 0;
         return left > 0 ? left : 0;
@@ -836,10 +867,12 @@ export async function getInventoryHistory({ sku, limit = 50, offset = 0 } = {}) 
   params.push(lim, off);
 
   const { rows } = await query(
-    `SELECT h.*, COALESCE(h.order_number, o.order_number) AS order_number, a.full_name AS admin_name
+    `SELECT h.*, COALESCE(h.order_number, o.order_number) AS order_number, a.full_name AS admin_name,
+       i.product_name AS product_name
      FROM inventory_history h
      LEFT JOIN admins a ON a.id = h.admin_id
      LEFT JOIN orders o ON o.id = h.order_id
+     LEFT JOIN inventory i ON i.id = h.inventory_id
      ${where}
      ORDER BY h.created_at DESC
      LIMIT ? OFFSET ?`,

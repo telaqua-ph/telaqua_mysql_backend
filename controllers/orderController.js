@@ -14,6 +14,16 @@ import {
 } from "../services/whatsappConsent.js";
 import { logPaymentEvent, reconcileRazorpayOrder, triggerOrderFulfillmentAsync } from "../services/confirmRazorpayPayment.js";
 import { triggerOrderPlacedWhatsAppAsync } from "../services/interaktOrderPlacedService.js";
+import { getProduct, parseRequestedSku, PH_METER_SKU } from "../services/productCatalog.js";
+import { nextOrderNumber } from "../services/orderNumber.js";
+import { saveOrderSku } from "../services/orderProduct.js";
+import {
+  AddonError,
+  getAvailableSachetsForAddon,
+  normalizeAddonInput,
+  setSachetAddon,
+  wantsAddon,
+} from "../services/sachetAddonService.js";
 import {
   assertPrepaidReferenceUnused,
   deductStockOrRollback,
@@ -635,6 +645,10 @@ export function validateWebsiteCodOrder(body) {
         ? body.coupon_code
         : null;
   const promo_code = promoRaw ? normalizePromoCode(promoRaw) : null;
+  const requested = parseRequestedSku(body);
+  if (requested.error) {
+    return { error: requested.error };
+  }
 
   if (!customer_name) {
     return { error: "customer_name is required" };
@@ -689,6 +703,7 @@ export function validateWebsiteCodOrder(body) {
       pincode,
       quantity,
       promo_code,
+      sku: requested.sku,
       whatsapp_updates_consent: consent.whatsapp_updates_consent,
       whatsapp_consent_at: consent.whatsapp_consent_at,
       ...parseOrderAttribution(body),
@@ -753,7 +768,7 @@ function parseOrderId(raw) {
 }
 
 /** Reduce stock for a COD order and write the SALE history row. */
-async function recordCodInventorySale({ orderId, orderNumber, quantity }) {
+async function recordCodInventorySale({ orderId, orderNumber, quantity, sku = undefined }) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -763,6 +778,7 @@ async function recordCodInventorySale({ orderId, orderNumber, quantity }) {
       quantity,
       isTestOrder: false,
       reason: "COD order",
+      ...(sku ? { sku } : {}),
     });
     if (stockResult.status === "insufficient_stock") {
       await client.query("ROLLBACK");
@@ -1357,6 +1373,51 @@ export async function updateOrderPromoCode(req, res) {
   }
 }
 
+/* ---- Sachet add-on (sales team) ---- */
+
+/** Validate the add-on fields of an Add Order request before the order is created. */
+async function precheckAddon(body) {
+  if (!wantsAddon(body)) return { input: null };
+  try {
+    const input = normalizeAddonInput(body);
+    const available = await getAvailableSachetsForAddon();
+    if (available !== null && available < input.qty) {
+      return { error: `Not enough sachet stock for the add-on (only ${available} sachet${available === 1 ? "" : "s"} left)`, status: 409 };
+    }
+    return { input };
+  } catch (error) {
+    if (error instanceof AddonError) return { error: error.message, status: error.status };
+    throw error;
+  }
+}
+
+/** Attach the add-on to a just-created order. The order itself is never undone. */
+async function applyAddonAfterCreate(orderId, input, adminId) {
+  if (!input) return {};
+  try {
+    const result = await setSachetAddon({ orderId, input, adminId, allowAfterShipment: true });
+    return { sachet_addon: result };
+  } catch (error) {
+    console.error("Sachet add-on on new order failed:", error?.message);
+    return { sachet_addon_error: `Order created, but the sachet add-on was not saved: ${error?.message || "error"}. Add it from Order Details.` };
+  }
+}
+
+/** PATCH /api/orders/:id/sachet-addon — add, change or remove the sachet add-on. */
+export async function updateSachetAddon(req, res) {
+  const adminId = currentAdminId(req);
+  if (!adminId) return res.status(401).json({ success: false, message: "Unauthorized" });
+  try {
+    const input = normalizeAddonInput(req.body || {});
+    const result = await setSachetAddon({ orderId: req.params.id, input, adminId });
+    return res.status(200).json({ success: true, sachet_addon: result });
+  } catch (error) {
+    if (error instanceof AddonError) return res.status(error.status).json({ success: false, message: error.message });
+    console.error("Sachet add-on update error:", error);
+    return res.status(500).json({ success: false, message: "Could not save the sachet add-on" });
+  }
+}
+
 export async function createManualCodOrder(req, res) {
   const adminId = currentAdminId(req);
   if (!adminId) {
@@ -1373,6 +1434,10 @@ export async function createManualCodOrder(req, res) {
         success: false,
         message: validation.error,
       });
+    }
+    const addonCheck = await precheckAddon(req.body);
+    if (addonCheck.error) {
+      return res.status(addonCheck.status).json({ success: false, message: addonCheck.error });
     }
 
     const orderData = validation.data;
@@ -1554,6 +1619,9 @@ export async function createManualCodOrder(req, res) {
       });
     }
 
+    // Sachet add-on chosen by the sales team (before the invoice is prepared).
+    const addon = await applyAddonAfterCreate(id, addonCheck.input, adminId);
+
     triggerOrderFulfillmentAsync(id);
     triggerCalibrationVideoWhatsAppAsync({
       orderDbId: id,
@@ -1566,6 +1634,7 @@ export async function createManualCodOrder(req, res) {
       success: true,
       message: "COD order created successfully",
       order: withDisplayStatuses(rows[0]),
+      ...addon,
     });
   } catch (error) {
     console.error("Manual COD order API error:", error);
@@ -1607,7 +1676,8 @@ export async function createWebsiteCodOrder(req, res) {
       });
     }
 
-    const stockCheck = await assertStockAvailable(orderData.quantity);
+    const product = getProduct(orderData.sku);
+    const stockCheck = await assertStockAvailable(orderData.quantity, orderData.sku);
     if (!stockCheck.ok) {
       return res.status(409).json({
         success: false,
@@ -1631,7 +1701,7 @@ export async function createWebsiteCodOrder(req, res) {
       });
     }
 
-    const financial = buildFinancialSnapshot(pricing);
+    const financial = buildFinancialSnapshot(pricing, { gstRate: product.gstRate });
 
     let duplicates = [];
     try {
@@ -1836,7 +1906,14 @@ export async function createWebsiteCodOrder(req, res) {
     }
 
     const id = inserted.insertId;
-    const orderNumber = `TAQ-${String(id).padStart(6, "0")}`;
+    if (orderData.sku !== PH_METER_SKU) {
+      const saved = await saveOrderSku(id, orderData.sku);
+      if (!saved.ok) {
+        return res.status(503).json({ success: false, message: saved.message });
+      }
+    }
+    // pH meter: TAQ-<id> as before. Sachets: TAS-000001… from their own counter.
+    const orderNumber = await nextOrderNumber({ orderId: id, sku: orderData.sku });
     const invoiceAccess = createInvoiceAccessToken();
     let invoiceAccessToken = null;
 
@@ -1867,6 +1944,7 @@ export async function createWebsiteCodOrder(req, res) {
       orderId: id,
       orderNumber,
       quantity: rows[0]?.quantity ?? orderData.quantity,
+      sku: orderData.sku,
     });
     if (stockResult.status === "insufficient_stock") {
       await query(`DELETE FROM orders WHERE id = ?`, [id]);
@@ -1884,14 +1962,17 @@ export async function createWebsiteCodOrder(req, res) {
       customerPhone: orderData.phone,
       orderId: orderNumber,
       orderAmount: financial.finalTotal,
+      ...(orderData.sku !== PH_METER_SKU ? { productName: product.name } : {}),
     });
-    triggerCalibrationVideoWhatsAppAsync({
-      orderDbId: id,
-      customerName: orderData.customer_name,
-      customerPhone: orderData.phone,
-      orderId: orderNumber,
-      whatsappConsent: orderData.whatsapp_updates_consent,
-    });
+    if (product.sendCalibrationVideo) {
+      triggerCalibrationVideoWhatsAppAsync({
+        orderDbId: id,
+        customerName: orderData.customer_name,
+        customerPhone: orderData.phone,
+        orderId: orderNumber,
+        whatsappConsent: orderData.whatsapp_updates_consent,
+      });
+    }
     scheduleMetaPurchase({ id });
 
     return res.status(201).json({
@@ -1899,6 +1980,8 @@ export async function createWebsiteCodOrder(req, res) {
       message: "COD order placed successfully",
       db_order_id: id,
       order_number: orderNumber,
+      sku: orderData.sku,
+      product_name: product.name,
       payment_mode: "cod",
       payment_status: "Pending",
       total_amount: financial.finalTotal,
@@ -2527,6 +2610,8 @@ export async function createManualPrepaidOrder(req, res) {
     const validation = validateManualCodOrder({ ...(req.body || {}), offline_sold: "" });
     if (validation.error) return res.status(400).json({ success: false, message: validation.error });
     const orderData = validation.data;
+    const addonCheck = await precheckAddon(req.body);
+    if (addonCheck.error) return res.status(addonCheck.status).json({ success: false, message: addonCheck.error });
 
     let pricing = null;
     let financial = null;
@@ -2632,10 +2717,12 @@ export async function createManualPrepaidOrder(req, res) {
       });
     }
 
+    const addon = await applyAddonAfterCreate(id, addonCheck.input, adminId);
     return res.status(201).json({
       success: true,
       message: `Prepaid order ${orderNumber} created as Paid (${payment.methodLabel}, ref ${payment.reference}).`,
       order: withDisplayStatuses(rows[0]),
+      ...addon,
     });
   } catch (error) {
     const status = error?.httpStatus || (error?.code === "ER_DUP_ENTRY" ? 409 : 500);

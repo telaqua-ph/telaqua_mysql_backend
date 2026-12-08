@@ -17,6 +17,7 @@ import {
   updateShipmentStatus,
   updateOrderPurchasedOn,
   updateOrderPromoCode,
+  updateSachetAddon,
   deleteOrder,
   markOrderSeen,
   reconcileRazorpayPayment,
@@ -83,6 +84,7 @@ router.patch("/:id/cod-payment", requireAuth, collectCodPayment);
 router.patch("/:id/shipment-status", requireAuth, requireActiveAdmin, updateShipmentStatus);
 router.patch("/:id/purchased-on", requireAuth, requireActiveAdmin, updateOrderPurchasedOn);
 router.patch("/:id/promo-code", requireAuth, requireActiveAdmin, updateOrderPromoCode);
+router.patch("/:id/sachet-addon", requireAuth, requireActiveAdmin, updateSachetAddon);
 router.put("/:id", requireAuth, updateOrder);
 router.delete("/:id", requireAuth, deleteOrder);
 
