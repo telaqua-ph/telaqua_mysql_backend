@@ -6,6 +6,7 @@
  * Optional promo_code is priced from promo_codes (never trust client prices).
  */
 
+import { assertSachetPacksAvailable, parseSachetPacks, saveWebsiteSachetPacks } from "../services/websiteSachetPacks.js";
 import crypto from "node:crypto";
 import { query } from "../config/db.js";
 import { isMissingColumnError } from "../lib/dbErrors.js";
@@ -115,6 +116,10 @@ function validateCreatePaymentOrder(body) {
   if (requested.error) {
     return { error: requested.error };
   }
+  const packs = parseSachetPacks(body, requested.sku);
+  if (packs.error) {
+    return { error: packs.error };
+  }
 
   if (!customer_name) {
     return { error: "customer_name is required" };
@@ -169,6 +174,7 @@ function validateCreatePaymentOrder(body) {
       quantity,
       promo_code,
       sku: requested.sku,
+      sachet_packs: packs.packs,
       whatsapp_updates_consent: consent.whatsapp_updates_consent,
       whatsapp_consent_at: consent.whatsapp_consent_at,
       ...parseOrderAttribution(body),
@@ -937,6 +943,10 @@ export async function createPaymentOrder(req, res) {
         available: stockCheck.available,
       });
     }
+    const packsCheck = await assertSachetPacksAvailable(orderData.sachet_packs);
+    if (!packsCheck.ok) {
+      return res.status(409).json({ success: false, message: packsCheck.message, available: packsCheck.available });
+    }
 
     try {
       await ensureWhatsappConsentColumns();
@@ -1074,6 +1084,8 @@ export async function createPaymentOrder(req, res) {
     }
     // pH meter: TAQ-<id> as before. Sachets: TAS-000001… from their own counter.
     const orderNumber = await nextOrderNumber({ orderId: dbOrderId, sku: orderData.sku });
+    // Mixed cart: packs saved now; sachet stock is taken when the payment is confirmed.
+    const sachetPacks = await saveWebsiteSachetPacks(dbOrderId, orderData.sachet_packs, { paymentMethod: "razorpay" });
 
     await query(
       `UPDATE orders SET order_number = ?, updated_at = CURRENT_TIMESTAMP
@@ -1094,6 +1106,7 @@ export async function createPaymentOrder(req, res) {
         website_order_db_id: String(dbOrderId),
         quantity: String(orderData.quantity),
         sku: orderData.sku,
+        sachet_packs: String(orderData.sachet_packs || 0),
         promo_code: pricing.promo_code || "",
         final_total: String(financial.finalTotal),
       },
@@ -1121,6 +1134,8 @@ export async function createPaymentOrder(req, res) {
       order_number: orderNumber,
       sku: orderData.sku,
       product_name: product.name,
+      sachet_packs: sachetPacks?.packs || 0,
+      sachet_order_number: sachetPacks?.tasNumber || null,
       amount: razorpayOrder.amount,
       currency: razorpayOrder.currency,
       key_id: process.env.RAZORPAY_KEY_ID,

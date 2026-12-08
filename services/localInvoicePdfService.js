@@ -1,5 +1,6 @@
 import PDFDocument from "pdfkit";
-import { productForOrder } from "./productCatalog.js";
+import { productForOrder, getProduct, SACHET_SKU } from "./productCatalog.js";
+import { loadWebsiteSachets, splitMixedTotals } from "./websiteSachetPacks.js";
 import { isCodOrder } from "./paymentMode.js";
 import { resolveSoldDevices } from "./soldDeviceQuantity.js";
 import { resolveOrderEmail } from "../utils/guestEmail.js";
@@ -71,8 +72,11 @@ export async function generateLocalInvoicePdf(order) {
   const productName = order.is_test_order
     ? "Tel-Aqua Razorpay Test Product"
     : productForOrder(order).invoiceName;
-  const quantity = resolveSoldDevices(order).quantity;
   const finalTotal = Number(order.final_total ?? order.total_amount ?? 0);
+  // Mixed cart: sachet packs bought with the meter get their own row (TAS number).
+  const sachets = order.is_test_order
+    ? null
+    : order.website_sachets !== undefined ? order.website_sachets : await loadWebsiteSachets(order.id).catch(() => null);
   const shipping = Number(order.shipping_amount || 0);
   const taxable = Number(order.taxable_amount ?? finalTotal - shipping);
   const gst = Number(order.gst_amount || 0);
@@ -159,14 +163,32 @@ export async function generateLocalInvoicePdf(order) {
   cell(doc, "GST", 435, top + 9, 45, { bold: true, align: "right" });
   cell(doc, "Total", 485, top + 9, 57, { bold: true, align: "right" });
 
-  const rowY = top + 43;
+  let rowY = top + 43;
+  const split = sachets ? splitMixedTotals(taxable + gst, sachets, gstRate) : null;
+  const meterRow = split
+    ? { taxable: split.meterTaxable, total: split.meterTotal }
+    : { taxable, total: taxable + gst };
+  const quantity = resolveSoldDevices(split ? { ...order, final_total: split.meterTotal, total_amount: split.meterTotal } : order).quantity;
   cell(doc, productName, 53, rowY, 165);
+  if (split && sachets.number) cell(doc, `Order ${order.order_number || order.id}`, 53, rowY + 12, 165, { size: 7.5, color: "#52616B" });
   cell(doc, productForOrder(order).hsn, 220, rowY, 70);
   cell(doc, quantity, 295, rowY, 40, { align: "right" });
-  cell(doc, money(taxable), 345, rowY, 85, { align: "right" });
+  cell(doc, money(meterRow.taxable), 345, rowY, 85, { align: "right" });
   cell(doc, `${gstRate}%`, 435, rowY, 45, { align: "right" });
-  cell(doc, money(taxable + gst), 485, rowY, 57, { align: "right" });
+  cell(doc, money(meterRow.total), 485, rowY, 57, { align: "right" });
   line(doc, rowY + 24);
+  if (split && split.sachetTotal > 0) {
+    rowY += 34;
+    const sachetProduct = getProduct(SACHET_SKU);
+    cell(doc, sachetProduct.invoiceName, 53, rowY, 165);
+    if (sachets.number) cell(doc, `Order ${sachets.number}`, 53, rowY + 12, 165, { size: 7.5, color: "#52616B" });
+    cell(doc, sachetProduct.hsn, 220, rowY, 70);
+    cell(doc, sachets.packs, 295, rowY, 40, { align: "right" });
+    cell(doc, money(split.sachetTaxable), 345, rowY, 85, { align: "right" });
+    cell(doc, `${gstRate}%`, 435, rowY, 45, { align: "right" });
+    cell(doc, money(split.sachetTotal), 485, rowY, 57, { align: "right" });
+    line(doc, rowY + 24);
+  }
 
   let summaryY = rowY + 52;
   cell(doc, "Taxable amount", 365, summaryY, 100);

@@ -3,7 +3,8 @@
  * All money values come from the order snapshot; current product prices are never read.
  */
 
-import { productForOrder } from "./productCatalog.js";
+import { productForOrder, getProduct, SACHET_SKU } from "./productCatalog.js";
+import { loadWebsiteSachets, splitMixedTotals } from "./websiteSachetPacks.js";
 import crypto from "node:crypto";
 import { query } from "../config/db.js";
 import { resolveOrderEmail } from "../utils/guestEmail.js";
@@ -83,6 +84,8 @@ export async function loadOrderForFulfillment(orderId) {
   } catch (error) {
     if (error?.code !== "ER_BAD_FIELD_ERROR" || !/sku/i.test(String(error?.message))) throw error;
   }
+  // Mixed cart: sachet packs bought with the meter (own TAS number on the invoice).
+  order.website_sachets = await loadWebsiteSachets(orderId);
   return order;
 }
 
@@ -238,27 +241,51 @@ function mapPaymentMethod(value) {
 
 export function buildSwipePayload(order) {
   const money = getFinancialSnapshot(order);
-  const quantity = resolveSoldDevices(order).quantity;
+  // Mixed cart: the sachet packs are their own line (TAS number); the meter line keeps the rest.
+  const sachets = order.is_test_order ? null : order.website_sachets || null;
+  const split = sachets ? splitMixedTotals(money.productTotal, sachets, money.rate) : null;
+  const meterTotal = split ? split.meterTotal : money.productTotal;
+  const quantity = resolveSoldDevices(split ? { ...order, final_total: meterTotal, total_amount: meterTotal } : order).quantity;
+  const orderRef = sachets?.number ? `${order.order_number || order.id} + ${sachets.number}` : (order.order_number || order.id);
   // Swipe validates that unit_price + tax exactly reconciles to price_with_tax.
   // Keep additional precision for the tax-exclusive API value (especially for
   // the Rs 1 test invoice); the document still rounds currency to two decimals.
-  const exactTaxable = round6(money.productTotal / (1 + money.rate / 100));
+  const exactTaxable = round6(meterTotal / (1 + money.rate / 100));
   const productItem = {
     id: `TAQ-PRODUCT-ORDER-${order.id}`,
     name: order.is_test_order
       ? "Tel-Aqua Razorpay Test Product"
-      : productForOrder(order).invoiceName,
+      : sachets?.number
+        ? `${productForOrder(order).invoiceName} (${order.order_number || order.id})`
+        : productForOrder(order).invoiceName,
     quantity,
     unit_price: round6(exactTaxable / quantity),
     tax_rate: money.rate,
-    price_with_tax: round2(money.productTotal / quantity),
+    price_with_tax: round2(meterTotal / quantity),
     net_amount: exactTaxable,
-    total_amount: money.productTotal,
+    total_amount: meterTotal,
     item_type: "Product",
     unit: "UNT",
     hsn_code: productForOrder(order).hsn,
   };
   const items = [productItem];
+  if (split && split.sachetTotal > 0) {
+    const sachetProduct = getProduct(SACHET_SKU);
+    const sachetTaxable = round6(split.sachetTotal / (1 + money.rate / 100));
+    items.push({
+      id: `TAS-PRODUCT-ORDER-${order.id}`,
+      name: `${sachetProduct.invoiceName}${sachets.number ? ` (${sachets.number})` : ""}`,
+      quantity: sachets.packs,
+      unit_price: round6(sachetTaxable / sachets.packs),
+      tax_rate: money.rate,
+      price_with_tax: round2(split.sachetTotal / sachets.packs),
+      net_amount: sachetTaxable,
+      total_amount: split.sachetTotal,
+      item_type: "Product",
+      unit: "UNT",
+      hsn_code: sachetProduct.hsn,
+    });
+  }
   if (money.shipping > 0) {
     items.push({
       id: `TAQ-SHIPPING-ORDER-${order.id}`,
@@ -295,7 +322,7 @@ export function buildSwipePayload(order) {
       const partial = round2(Number(order.cod_advance_fee));
       const balance = round2(money.finalTotal - partial);
       const rzRef = String(order.cod_advance_razorpay_payment_id || "");
-      payload.reference = `Website Order: ${order.order_number || order.id}; Payment: COD (Partially Paid Rs ${partial}, Balance Due Rs ${balance})`;
+      payload.reference = `Website Order: ${orderRef}; Payment: COD (Partially Paid Rs ${partial}, Balance Due Rs ${balance})`;
       payload.notes = [
         couponNote,
         `COD Partially Paid: Rs ${partial} paid online${rzRef ? ` (${/^pay_/i.test(rzRef) ? "Razorpay" : "UPI ref"} ${rzRef})` : ""}. ` +
@@ -311,7 +338,7 @@ export function buildSwipePayload(order) {
       }
       return payload;
     }
-    payload.reference = `Website Order: ${order.order_number || order.id}; Payment: COD`;
+    payload.reference = `Website Order: ${orderRef}; Payment: COD`;
     if (isPaid) {
       payload.payments = [{
         amount: money.finalTotal,
@@ -328,7 +355,7 @@ export function buildSwipePayload(order) {
     notes: String(order.razorpay_payment_id || order.manual_payment_reference || ""),
   }];
   payload.reference = order.razorpay_payment_id
-    ? `Website Order: ${order.order_number || order.id}; Razorpay Payment: ${order.razorpay_payment_id}`
+    ? `Website Order: ${orderRef}; Razorpay Payment: ${order.razorpay_payment_id}`
     : `Order: ${order.order_number || order.id}; Paid by ${String(order.manual_payment_method || order.payment_method || "UPI").replace(/_/g, " ")}, Ref: ${order.manual_payment_reference || "-"}`;
   return payload;
 }

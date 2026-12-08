@@ -98,7 +98,7 @@ export async function setSachetAddon({ orderId, input, adminId = null, allowAfte
     let order;
     try {
       ({ rows: [order] } = await client.query(
-        `SELECT id, order_number, sku, order_status, waybill, sachet_addon, sachet_addon_qty
+        `SELECT id, order_number, sku, order_status, waybill, sachet_addon, sachet_addon_qty, sachet_addon_payment_method
          FROM orders WHERE id = ? FOR UPDATE`,
         [id]
       ));
@@ -107,6 +107,9 @@ export async function setSachetAddon({ orderId, input, adminId = null, allowAfte
       throw error;
     }
     if (!order) throw new AddonError("Order not found", 404);
+    if (String(order.sachet_addon_payment_method || "").startsWith("website_")) {
+      throw new AddonError("The customer bought these sachet packs on the website (paid in the order total). They can't be changed here — cancel or edit the order instead.", 409);
+    }
     if (String(order.sku || "") === SACHET_SKU) {
       throw new AddonError("This is already a sachet order — the add-on is only for pH meter orders");
     }
