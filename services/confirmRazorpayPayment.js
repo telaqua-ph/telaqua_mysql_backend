@@ -20,6 +20,8 @@ import {
 } from "./inventoryService.js";
 import { triggerOrderPlacedWhatsAppAsync } from "./interaktOrderPlacedService.js";
 import { triggerCalibrationVideoWhatsAppAsync } from "./interaktCalibrationVideoService.js";
+import { getProduct, PH_METER_SKU } from "./productCatalog.js";
+import { loadOrderSku } from "./orderProduct.js";
 import { scheduleMetaPurchase } from "./metaPurchase.js";
 
 /** Hostinger MySQL: resolve strings in JS — avoid mixed-collation COALESCE/NULLIF in SQL. */
@@ -486,17 +488,27 @@ export async function confirmCapturedRazorpayPayment({
     dispatchInventoryAlertEmails(inventoryEmails);
   }
 
+  let paidSku = PH_METER_SKU;
+  try {
+    paidSku = await loadOrderSku(newlyPaid.id);
+  } catch (error) {
+    console.warn("Could not read order product; treating as pH meter:", error?.message);
+  }
+  const paidProduct = getProduct(paidSku);
   triggerOrderPlacedWhatsAppAsync({
     orderDbId: newlyPaid.id,
     orderId: newlyPaid.order_number,
     isTestOrder: newlyPaid.is_test_order,
+    ...(paidSku !== PH_METER_SKU ? { productName: paidProduct.name } : {}),
   });
-  triggerCalibrationVideoWhatsAppAsync({
-    orderDbId: newlyPaid.id,
-    orderId: newlyPaid.order_number,
-    isTestOrder: newlyPaid.is_test_order,
-    whatsappConsent: newlyPaid.whatsapp_updates_consent,
-  });
+  if (paidProduct.sendCalibrationVideo) {
+    triggerCalibrationVideoWhatsAppAsync({
+      orderDbId: newlyPaid.id,
+      orderId: newlyPaid.order_number,
+      isTestOrder: newlyPaid.is_test_order,
+      whatsappConsent: newlyPaid.whatsapp_updates_consent,
+    });
+  }
 
   scheduleMetaPurchase(newlyPaid);
   return { status: "marked_paid", order: newlyPaid };

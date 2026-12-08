@@ -1,4 +1,5 @@
 import PDFDocument from "pdfkit";
+import { productForOrder } from "./productCatalog.js";
 import { isCodOrder } from "./paymentMode.js";
 import { resolveSoldDevices } from "./soldDeviceQuantity.js";
 import { resolveOrderEmail } from "../utils/guestEmail.js";
@@ -69,7 +70,7 @@ export async function generateLocalInvoicePdf(order) {
   const businessName = process.env.TELAQUA_BUSINESS_NAME || "Tel-Aqua";
   const productName = order.is_test_order
     ? "Tel-Aqua Razorpay Test Product"
-    : process.env.TELAQUA_PRODUCT_NAME || "Tel-Aqua PH Meter";
+    : productForOrder(order).invoiceName;
   const quantity = resolveSoldDevices(order).quantity;
   const finalTotal = Number(order.final_total ?? order.total_amount ?? 0);
   const shipping = Number(order.shipping_amount || 0);
@@ -160,7 +161,7 @@ export async function generateLocalInvoicePdf(order) {
 
   const rowY = top + 43;
   cell(doc, productName, 53, rowY, 165);
-  cell(doc, process.env.SWIPE_PRODUCT_HSN || "90314900", 220, rowY, 70);
+  cell(doc, productForOrder(order).hsn, 220, rowY, 70);
   cell(doc, quantity, 295, rowY, 40, { align: "right" });
   cell(doc, money(taxable), 345, rowY, 85, { align: "right" });
   cell(doc, `${gstRate}%`, 435, rowY, 45, { align: "right" });

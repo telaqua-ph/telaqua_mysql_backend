@@ -4,6 +4,7 @@
  */
 
 import { query } from "../config/db.js";
+import { PH_METER_SKU, SACHET_SKU } from "../services/productCatalog.js";
 import { countDeletedOrders } from "../services/deletedOrdersService.js";
 import { onlineLeadPredicate } from "../services/leads.js";
 import { codPartialRevenueAdjustmentSql } from "../lib/codPartialPayment.js";
@@ -64,6 +65,42 @@ function mapStatsRow(row, from, to, deviceCounts = row) {
       revenueReceived: Number(row.analysis_revenue_received || 0),
       pendingRevenue: Number(row.analysis_pending_revenue || 0),
     },
+  };
+}
+
+/**
+ * Limit device/stock counts to one product. Orders without a sku (column not
+ * migrated yet, or older rows) are pH meter orders. Only catalog SKUs are used,
+ * never request input, so the literal is safe to inline.
+ */
+export function productSkuFilter(columns, alias = "", sku = PH_METER_SKU) {
+  const safeSku = sku === SACHET_SKU ? SACHET_SKU : PH_METER_SKU;
+  if (!columns.has("sku")) return safeSku === PH_METER_SKU ? "" : "AND FALSE";
+  const prefix = alias ? `${alias}.` : "";
+  return `AND COALESCE(NULLIF(TRIM(${prefix}sku), ''), '${PH_METER_SKU}') = '${safeSku}'`;
+}
+
+/**
+ * Units of one product that an order uses, plus the matching filter.
+ *  - pH meter: the order quantity of pH meter orders (unchanged behaviour).
+ *  - Sachets: the quantity of sachet orders + sachet add-on packs given with
+ *    pH meter orders (free or paid by the sales team).
+ */
+export function productUnits(columns, alias = "o", sku = PH_METER_SKU) {
+  const prefix = alias ? `${alias}.` : "";
+  const quantity = columns.has("quantity") ? `COALESCE(${prefix}quantity, 0)` : "0";
+  if (sku !== SACHET_SKU || !columns.has("sku")) {
+    return { quantityExpr: quantity, filter: productSkuFilter(columns, alias, sku) };
+  }
+  if (!columns.has("sachet_addon_qty")) {
+    return { quantityExpr: `${quantity} * 3`, filter: productSkuFilter(columns, alias, sku) };
+  }
+  const isSachetOrder = `COALESCE(NULLIF(TRIM(${prefix}sku), ''), '${PH_METER_SKU}') = '${SACHET_SKU}'`;
+  const addon = `COALESCE(${prefix}sachet_addon_qty, 0)`;
+  return {
+    // Counted in single sachets: 3 per pack ordered + 1 per add-on sachet.
+    quantityExpr: `(CASE WHEN ${isSachetOrder} THEN ${quantity} * 3 ELSE 0 END + ${addon})`,
+    filter: `AND (${isSachetOrder} OR ${addon} > 0)`,
   };
 }
 
@@ -333,12 +370,13 @@ function rtoOrderPredicate(columns, { shipmentAlias = null } = {}) {
  * no CTEs or derived tables: MariaDB 11.8 has returned incomplete
  * device_orders CTE results through mysql2 execute() for newer orders.
  */
-export function buildDeviceCountsQuery({ columns, includeShipmentsTable, includeInventoryHistory, from, to, now = new Date() }) {
+export function buildDeviceCountsQuery({ columns, includeShipmentsTable, includeInventoryHistory, from, to, now = new Date(), sku = PH_METER_SKU }) {
   const codExpr = codOrderPredicate(columns, "o");
   const deviceConfirmedExpr = deviceConfirmationPredicate(columns, "o");
   const cancellationExpr = cancellationPredicate(columns, "o", includeInventoryHistory, includeShipmentsTable);
   const rtoExpr = rtoOrderPredicate(columns, { shipmentAlias: includeShipmentsTable ? "s" : null });
-  const quantityExpr = columns.has("quantity") ? "COALESCE(o.quantity, 0)" : "0";
+  const units = productUnits(columns, "o", sku);
+  const quantityExpr = units.quantityExpr;
   const paymentStatusExpr = columns.has("payment_status")
     ? "LOWER(TRIM(COALESCE(o.payment_status, '')))"
     : "''";
@@ -351,7 +389,8 @@ export function buildDeviceCountsQuery({ columns, includeShipmentsTable, include
     AND ${deviceConfirmedExpr}
     AND (${codExpr} OR (NOT (${codExpr}) AND ${isPaidExpr}))
     AND NOT ${rtoExpr}
-    ${columns.has("is_test_order") ? "AND COALESCE(o.is_test_order, 0) = 0" : ""}`;
+    ${columns.has("is_test_order") ? "AND COALESCE(o.is_test_order, 0) = 0" : ""}
+    ${units.filter}`;
   const { todayIst, monthStartIst } = istCalendarDates(now);
   const todayStartExpr = istDateParameterStartExpression(`'${todayIst}'`);
   const monthStartExpr = istDateParameterStartExpression(`'${monthStartIst}'`);
@@ -382,7 +421,7 @@ export function buildDeviceCountsQuery({ columns, includeShipmentsTable, include
 }
 
 /** CTE-free source of truth for all dashboard and inventory device quantities. */
-export async function fetchDeviceCounts({ from, to }) {
+export async function fetchDeviceCounts({ from, to, sku = PH_METER_SKU }) {
   const [columns, includeShipmentsTable, includeInventoryHistory] = await Promise.all([
     readOrdersColumns(),
     hasShipmentsTable(),
@@ -394,6 +433,7 @@ export async function fetchDeviceCounts({ from, to }) {
     includeInventoryHistory,
     from,
     to,
+    sku,
   });
   const { rows } = await query(sql, params);
   return rows[0] || {};
@@ -406,7 +446,7 @@ export async function fetchDeviceCounts({ from, to }) {
  * CANCELLATION inventory line), not RTO / returned, not a test order, and COD or Paid.
  * Inventory History is reconciled to this list so both "Remaining" numbers match.
  */
-export async function fetchCommittedDeviceOrders() {
+export async function fetchCommittedDeviceOrders({ sku = PH_METER_SKU } = {}) {
   const [columns, includeShipmentsTable, includeInventoryHistory] = await Promise.all([
     readOrdersColumns(),
     hasShipmentsTable(),
@@ -419,7 +459,8 @@ export async function fetchCommittedDeviceOrders() {
   const deviceConfirmedExpr = deviceConfirmationPredicate(columns, "o");
   const cancellationExpr = cancellationPredicate(columns, "o", includeInventoryHistory, includeShipmentsTable);
   const rtoExpr = rtoOrderPredicate(columns, { shipmentAlias: includeShipmentsTable ? "s" : null });
-  const quantityExpr = columns.has("quantity") ? "COALESCE(o.quantity, 0)" : "0";
+  const units = productUnits(columns, "o", sku);
+  const quantityExpr = units.quantityExpr;
   const paymentStatusExpr = columns.has("payment_status")
     ? "LOWER(TRIM(COALESCE(o.payment_status, '')))"
     : "''";
@@ -436,13 +477,14 @@ export async function fetchCommittedDeviceOrders() {
        AND (${codExpr} OR (NOT (${codExpr}) AND ${isPaidExpr}))
        AND NOT ${rtoExpr}
        ${columns.has("is_test_order") ? "AND COALESCE(o.is_test_order, 0) = 0" : ""}
+       ${units.filter}
      GROUP BY o.id`
   );
   const orders = rows.map((row) => ({ id: Number(row.id), quantity: Number(row.quantity) || 0 }));
 
   // Safety check: never reconcile Inventory History to a list that does not
   // add up to the top card's committed count (Sold + COD pending).
-  const counts = await fetchDeviceCounts({ from: null, to: null });
+  const counts = await fetchDeviceCounts({ from: null, to: null, sku });
   const expected = Number(counts.devices_sold || 0) + Number(counts.cod_pending_devices || 0);
   const listed = orders.reduce((sum, order) => sum + order.quantity, 0);
   if (listed !== expected) {
@@ -554,6 +596,7 @@ async function fetchDashboardStats({ adminId, from, to }) {
   const paidTestFilter = columns.has("is_test_order")
     ? "AND COALESCE(is_test_order, 0) = 0"
     : "";
+  const deviceSkuFilter = productSkuFilter(columns, "", PH_METER_SKU);
   const codAdvanceCte = columns.has("cod_advance_fee") && columns.has("cod_advance_status")
     ? `SELECT COALESCE(cod_advance_fee, 0) AS advance_amount,
          ${columns.has("cod_advance_verified_at") ? `COALESCE(${purchasedOnExpression(columns) || "NULL"}, cod_advance_verified_at, ${createdDateExpr})` : createdDateExpr} AS advance_paid_at,
@@ -633,6 +676,7 @@ async function fetchDashboardStats({ adminId, from, to }) {
            )
            ${notRtoFilter}
            ${paidTestFilter}
+           ${deviceSkuFilter}
        ) device_order_rows
        GROUP BY id
      ),

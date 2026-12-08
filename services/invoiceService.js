@@ -3,6 +3,7 @@
  * All money values come from the order snapshot; current product prices are never read.
  */
 
+import { productForOrder } from "./productCatalog.js";
 import crypto from "node:crypto";
 import { query } from "../config/db.js";
 import { resolveOrderEmail } from "../utils/guestEmail.js";
@@ -65,15 +66,24 @@ const ORDER_SELECT = `
 const COD_ADVANCE_SELECT = ", cod_advance_fee, cod_advance_status, cod_advance_razorpay_payment_id, cod_amount_due";
 
 export async function loadOrderForFulfillment(orderId) {
+  let order;
   try {
     const { rows } = await query(ORDER_SELECT.replace("/*COD_ADVANCE*/", COD_ADVANCE_SELECT), [orderId]);
-    return withManualPayment(rows[0] || null);
+    order = await withManualPayment(rows[0] || null);
   } catch (error) {
     // Databases without the COD advance migration still load the order.
     if (error?.code !== "ER_BAD_FIELD_ERROR" || !/cod_a/i.test(String(error?.message))) throw error;
     const { rows } = await query(ORDER_SELECT, [orderId]);
-    return rows[0] ? withInvoiceDates(rows[0]) : null;
+    order = rows[0] ? await withInvoiceDates(rows[0]) : null;
   }
+  if (!order) return null;
+  try {
+    const { rows } = await query("SELECT sku FROM orders WHERE id = ? LIMIT 1", [orderId]);
+    order.sku = rows[0]?.sku;
+  } catch (error) {
+    if (error?.code !== "ER_BAD_FIELD_ERROR" || !/sku/i.test(String(error?.message))) throw error;
+  }
+  return order;
 }
 
 /**
@@ -237,7 +247,7 @@ export function buildSwipePayload(order) {
     id: `TAQ-PRODUCT-ORDER-${order.id}`,
     name: order.is_test_order
       ? "Tel-Aqua Razorpay Test Product"
-      : process.env.TELAQUA_PRODUCT_NAME || "Tel-Aqua PH Meter",
+      : productForOrder(order).invoiceName,
     quantity,
     unit_price: round6(exactTaxable / quantity),
     tax_rate: money.rate,
@@ -246,7 +256,7 @@ export function buildSwipePayload(order) {
     total_amount: money.productTotal,
     item_type: "Product",
     unit: "UNT",
-    hsn_code: String(process.env.SWIPE_PRODUCT_HSN || "90314900"),
+    hsn_code: productForOrder(order).hsn,
   };
   const items = [productItem];
   if (money.shipping > 0) {
@@ -554,7 +564,7 @@ export async function refreshSwipeInvoiceHsn(orderId) {
     throw error;
   }
 
-  const expectedHsn = String(process.env.SWIPE_PRODUCT_HSN || "90314900");
+  const expectedHsn = productForOrder(order).hsn;
   const before = await getSwipeInvoiceDetails(order.swipe_invoice_id);
   const invoiceDetails = before?.data?.invoice_details || before?.data || {};
   const payload = buildSwipePayload(order);

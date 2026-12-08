@@ -32,6 +32,9 @@ import {
   parseWhatsappConsent,
 } from "../services/whatsappConsent.js";
 import { assertStockAvailable } from "../services/inventoryService.js";
+import { getProduct, parseRequestedSku, PH_METER_SKU } from "../services/productCatalog.js";
+import { nextOrderNumber } from "../services/orderNumber.js";
+import { saveOrderSku } from "../services/orderProduct.js";
 import { recordPrepaidDiscount } from "../services/prepaidDiscount.js";
 import { scheduleMetaPurchase } from "../services/metaPurchase.js";
 import {
@@ -108,6 +111,10 @@ function validateCreatePaymentOrder(body) {
         : null;
 
   const promo_code = promoRaw ? normalizePromoCode(promoRaw) : null;
+  const requested = parseRequestedSku(body);
+  if (requested.error) {
+    return { error: requested.error };
+  }
 
   if (!customer_name) {
     return { error: "customer_name is required" };
@@ -161,6 +168,7 @@ function validateCreatePaymentOrder(body) {
       pincode: String(pincode),
       quantity,
       promo_code,
+      sku: requested.sku,
       whatsapp_updates_consent: consent.whatsapp_updates_consent,
       whatsapp_consent_at: consent.whatsapp_consent_at,
       ...parseOrderAttribution(body),
@@ -920,7 +928,8 @@ export async function createPaymentOrder(req, res) {
       });
     }
 
-    const stockCheck = await assertStockAvailable(orderData.quantity);
+    const product = getProduct(orderData.sku);
+    const stockCheck = await assertStockAvailable(orderData.quantity, orderData.sku);
     if (!stockCheck.ok) {
       return res.status(409).json({
         success: false,
@@ -940,7 +949,7 @@ export async function createPaymentOrder(req, res) {
       });
     }
 
-    const financial = buildFinancialSnapshot(pricing);
+    const financial = buildFinancialSnapshot(pricing, { gstRate: product.gstRate });
     const invoiceAccess = createInvoiceAccessToken();
     const razorpayCoreValues = [
       orderData.customer_name,
@@ -1057,7 +1066,14 @@ export async function createPaymentOrder(req, res) {
     }
 
     const dbOrderId = inserted.insertId;
-    const orderNumber = `TAQ-${String(dbOrderId).padStart(6, "0")}`;
+    if (orderData.sku !== PH_METER_SKU) {
+      const saved = await saveOrderSku(dbOrderId, orderData.sku);
+      if (!saved.ok) {
+        return res.status(503).json({ success: false, message: saved.message });
+      }
+    }
+    // pH meter: TAQ-<id> as before. Sachets: TAS-000001… from their own counter.
+    const orderNumber = await nextOrderNumber({ orderId: dbOrderId, sku: orderData.sku });
 
     await query(
       `UPDATE orders SET order_number = ?, updated_at = CURRENT_TIMESTAMP
@@ -1077,6 +1093,7 @@ export async function createPaymentOrder(req, res) {
         website_order_id: orderNumber,
         website_order_db_id: String(dbOrderId),
         quantity: String(orderData.quantity),
+        sku: orderData.sku,
         promo_code: pricing.promo_code || "",
         final_total: String(financial.finalTotal),
       },
@@ -1102,6 +1119,8 @@ export async function createPaymentOrder(req, res) {
       order_id: razorpayOrder.id,
       db_order_id: dbOrderId,
       order_number: orderNumber,
+      sku: orderData.sku,
+      product_name: product.name,
       amount: razorpayOrder.amount,
       currency: razorpayOrder.currency,
       key_id: process.env.RAZORPAY_KEY_ID,

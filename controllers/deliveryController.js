@@ -8,6 +8,7 @@
  * See docs/DELHIVERY_FLOW.md
  */
 
+import { shippingProductFor } from "../services/productCatalog.js";
 import {
   checkPincodeServiceability,
   getExpectedTat,
@@ -401,10 +402,10 @@ function buildShipmentPayload(order, config, paymentMode) {
     order: String(order.order_number).trim(),
     payment_mode: paymentMode,
     shipping_mode: DELHIVERY_SHIPPING_MODE,
-    products_desc: config.productName,
+    products_desc: shippingProductFor(order, { name: config.productName }).name,
     quantity: String(quantity),
     total_amount: totalAmount,
-    weight: `${config.weightGm}`,
+    weight: `${shippingProductFor(order, { weightGm: config.weightGm }).weightGm}`,
     shipment_length: config.lengthCm,
     shipment_width: config.widthCm,
     shipment_height: config.heightCm,

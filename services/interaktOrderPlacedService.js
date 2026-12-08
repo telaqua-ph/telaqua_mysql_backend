@@ -142,6 +142,7 @@ export async function sendOrderPlacedWhatsApp({
   orderAmount,
   orderDbId,
   isTestOrder,
+  productName,
 } = {}) {
   let name = customerName;
   let phone = customerPhone;
@@ -206,7 +207,7 @@ export async function sendOrderPlacedWhatsApp({
         name: displayName,
         orderId: savedOrderId,
         amount: amountStr,
-        productName: process.env.TELAQUA_PRODUCT_NAME,
+        productName: productName || process.env.TELAQUA_PRODUCT_NAME,
       }, bodyFields),
       ...(buttonValues ? { buttonValues } : {}),
     },

@@ -11,6 +11,7 @@ import {
 } from "./promoService.js";
 import { evaluatePromoApplicability } from "../utils/promoValidity.js";
 import { applyPrepaidDiscount } from "./prepaidDiscount.js";
+import { getProduct, PH_METER_SKU } from "./productCatalog.js";
 
 /** Default PH meter unit price when no promo is applied. */
 export const PRODUCT_PRICE = 2999;
@@ -26,6 +27,20 @@ function round2(value) {
  * @param {{ prepaid?: boolean }} [options]
  */
 export async function resolveOrderPricing(orderData, { prepaid = false } = {}) {
+  const product = getProduct(orderData?.sku || PH_METER_SKU);
+  if (!product.usesPromo) {
+    // Fixed-price products (sachets): same price online and COD, no coupons.
+    const quantity = orderData.quantity;
+    const unit_price = product.fixedPrice;
+    return {
+      promo_code: null,
+      unit_price,
+      original_amount: unit_price * quantity,
+      discount_amount: 0,
+      total_amount: unit_price * quantity,
+      prepaid_discount: 0,
+    };
+  }
   const base = await resolveCodPricing(orderData);
   return prepaid ? applyPrepaidDiscount(base, orderData.quantity) : base;
 }
@@ -83,8 +98,7 @@ async function resolveCodPricing(orderData) {
   };
 }
 
-export function buildFinancialSnapshot(pricing) {
-  const gstRate = 18;
+export function buildFinancialSnapshot(pricing, { gstRate = 18 } = {}) {
   const shippingAmount = 0;
   const finalTotal = round2(pricing.total_amount + shippingAmount);
   const taxableAmount = round2(pricing.total_amount / (1 + gstRate / 100));
