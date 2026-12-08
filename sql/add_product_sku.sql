@@ -54,3 +54,6 @@ ALTER TABLE orders
 --    The npm script runs this once automatically. If pasting by hand, run it only once.
 -- UPDATE inventory_history SET quantity_change = quantity_change * 3, previous_stock = previous_stock * 3, new_stock = new_stock * 3 WHERE sku = 'ph-buffer-sachet-3';
 -- UPDATE inventory SET current_stock = current_stock * 3, low_stock_threshold = low_stock_threshold * 3, product_name = 'pH Buffer Sachets (single)' WHERE sku = 'ph-buffer-sachet-3';
+
+-- 7) Mixed cart: TAS number of the sachet packs bought with a pH meter.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS sachet_addon_number VARCHAR(20) NULL;

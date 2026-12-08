@@ -66,6 +66,7 @@ async function main() {
       ["sachet_addon_payment_ref", "VARCHAR(100) NULL"],
       ["sachet_addon_updated_by", "INT NULL"],
       ["sachet_addon_updated_at", "DATETIME NULL"],
+      ["sachet_addon_number", "VARCHAR(20) NULL"], // TAS number of website sachet packs (mixed cart)
     ];
     for (const [column, definition] of addonColumns) {
       if (await hasColumn(client, "orders", column)) continue;

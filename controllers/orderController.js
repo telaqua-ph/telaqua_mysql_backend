@@ -48,6 +48,7 @@ import {
 import { normalizePromoCode } from "../services/promoService.js";
 import { deriveOrderConfirmationStatus } from "../services/orderDisplayStatus.js";
 import { deriveShipmentStatusDisplay } from "../services/shipmentStatusDisplay.js";
+import { assertSachetPacksAvailable, deductWebsiteSachets, parseSachetPacks, saveWebsiteSachetPacks } from "../services/websiteSachetPacks.js";
 import { resolveSoldDevices } from "../services/soldDeviceQuantity.js";
 import {
   isCodOrder,
@@ -649,6 +650,10 @@ export function validateWebsiteCodOrder(body) {
   if (requested.error) {
     return { error: requested.error };
   }
+  const packs = parseSachetPacks(body, requested.sku);
+  if (packs.error) {
+    return { error: packs.error };
+  }
 
   if (!customer_name) {
     return { error: "customer_name is required" };
@@ -704,6 +709,7 @@ export function validateWebsiteCodOrder(body) {
       quantity,
       promo_code,
       sku: requested.sku,
+      sachet_packs: packs.packs,
       whatsapp_updates_consent: consent.whatsapp_updates_consent,
       whatsapp_consent_at: consent.whatsapp_consent_at,
       ...parseOrderAttribution(body),
@@ -1685,6 +1691,10 @@ export async function createWebsiteCodOrder(req, res) {
         available: stockCheck.available,
       });
     }
+    const packsCheck = await assertSachetPacksAvailable(orderData.sachet_packs);
+    if (!packsCheck.ok) {
+      return res.status(409).json({ success: false, message: packsCheck.message, available: packsCheck.available });
+    }
 
     try {
       await ensureWhatsappConsentColumns();
@@ -1914,6 +1924,8 @@ export async function createWebsiteCodOrder(req, res) {
     }
     // pH meter: TAQ-<id> as before. Sachets: TAS-000001… from their own counter.
     const orderNumber = await nextOrderNumber({ orderId: id, sku: orderData.sku });
+    // Mixed cart: sachet packs saved on this order with their own TAS number.
+    const sachetPacks = await saveWebsiteSachetPacks(id, orderData.sachet_packs, { paymentMethod: "cod" });
     const invoiceAccess = createInvoiceAccessToken();
     let invoiceAccessToken = null;
 
@@ -1954,6 +1966,25 @@ export async function createWebsiteCodOrder(req, res) {
         available: stockResult.available,
       });
     }
+    if (sachetPacks) {
+      const sachetStock = await deductWebsiteSachets(id, { orderNumber });
+      if (sachetStock.status === "insufficient_stock") {
+        // Give the pH meter stock back, then drop the order (nothing was shipped).
+        const undo = await pool.connect();
+        try {
+          await undo.query("BEGIN");
+          await undoInventoryForDeletedOrder(undo, { orderId: id, quantity: orderData.quantity });
+          await undo.query("DELETE FROM orders WHERE id = ?", [id]);
+          await undo.query("COMMIT");
+        } catch (undoError) {
+          await undo.query("ROLLBACK").catch(() => {});
+          console.error("Mixed cart rollback failed:", id, undoError?.message);
+        } finally {
+          undo.release();
+        }
+        return res.status(409).json({ success: false, message: "Not enough pH Buffer Sachet stock to place this order." });
+      }
+    }
 
     triggerOrderFulfillmentAsync(id);
     triggerOrderPlacedWhatsAppAsync({
@@ -1982,6 +2013,8 @@ export async function createWebsiteCodOrder(req, res) {
       order_number: orderNumber,
       sku: orderData.sku,
       product_name: product.name,
+      sachet_packs: sachetPacks?.packs || 0,
+      sachet_order_number: sachetPacks?.tasNumber || null,
       payment_mode: "cod",
       payment_status: "Pending",
       total_amount: financial.finalTotal,

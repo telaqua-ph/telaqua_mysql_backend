@@ -12,6 +12,7 @@ import {
 import { evaluatePromoApplicability } from "../utils/promoValidity.js";
 import { applyPrepaidDiscount } from "./prepaidDiscount.js";
 import { getProduct, PH_METER_SKU } from "./productCatalog.js";
+import { addSachetPacksToPricing } from "./websiteSachetPacks.js";
 
 /** Default PH meter unit price when no promo is applied. */
 export const PRODUCT_PRICE = 2999;
@@ -42,7 +43,9 @@ export async function resolveOrderPricing(orderData, { prepaid = false } = {}) {
     };
   }
   const base = await resolveCodPricing(orderData);
-  return prepaid ? applyPrepaidDiscount(base, orderData.quantity) : base;
+  const meterPricing = prepaid ? applyPrepaidDiscount(base, orderData.quantity) : base;
+  // Mixed cart: sachet packs (₹499 each, no coupon) added on top of the meter price.
+  return addSachetPacksToPricing(meterPricing, orderData.sachet_packs);
 }
 
 /** COD / list pricing (no prepaid discount). */

@@ -3,6 +3,7 @@
  * Used by verify-payment, webhook, and admin reconciliation. Never INSERTs a checkout order.
  */
 
+import { deductWebsiteSachets } from "./websiteSachetPacks.js";
 import { pool, query } from "../config/db.js";
 import {
   isDuplicateKeyError,
@@ -397,6 +398,13 @@ export async function confirmCapturedRazorpayPayment({
         quantity: newlyPaid.quantity,
         isTestOrder: Boolean(newlyPaid.is_test_order),
       });
+      if (stockResult.status !== "insufficient_stock" && !newlyPaid.is_test_order) {
+        // Mixed cart: sachet packs on this order come out of sachet stock now.
+        const sachetStock = await deductWebsiteSachets(newlyPaid.id, { client, orderNumber: newlyPaid.order_number });
+        if (sachetStock.status === "insufficient_stock") {
+          logPaymentEvent("SACHET_STOCK_SHORT", { orderId: newlyPaid.id, available: sachetStock.available });
+        }
+      }
 
       if (stockResult.status === "insufficient_stock") {
         await client.query("ROLLBACK");
