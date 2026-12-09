@@ -61,3 +61,20 @@ test("backdated offline exports follow Purchased On instead of the entry date", 
   assert.equal(filterOrdersForExport(offline, { startDate: "2026-08-08", endDate: "2026-08-08" }).length, 1);
   assert.equal(filterOrdersForExport(offline, { startDate: "2026-11-10", endDate: "2026-11-10" }).length, 0);
 });
+
+test("delivered export includes all matching orders with waybills and respects dates", () => {
+  const delivered = Array.from({ length: 450 }, (_, index) => ({
+    id: index + 1, created_at: "2026-10-15 10:00:00", fulfillment_status: "delivered", waybill: `AWB${index}`,
+  }));
+  const rows = [...delivered,
+    { id: 451, created_at: "2026-10-15 10:00:00", fulfillment_status: "unfulfilled", tracking_status: "Delivered", waybill: "AWB451" },
+    { id: 452, created_at: "2026-10-15 10:00:00", fulfillment_status: "in_transit", waybill: "AWB452" },
+    { id: 453, created_at: "2026-11-01 10:00:00", fulfillment_status: "delivered", waybill: "AWB453" },
+  ];
+  assert.equal(filterOrdersForExport(rows, { shipmentFilter: "Delivered", startDate: "2026-08-13", endDate: "2026-10-31" }).length, 451);
+});
+
+test("product filter is applied to exports", () => {
+  const rows = [{ ...orders[0], sku: "ph-buffer-sachet-3" }, orders[1]];
+  assert.deepEqual(filterOrdersForExport(rows, { productFilter: "ph-buffer-sachet-3" }).map(row => row.id), [1]);
+});

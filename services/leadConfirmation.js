@@ -21,7 +21,9 @@
  */
 import { pool } from "../config/db.js";
 import { buildFinancialSnapshot, resolveOrderPricing } from "./orderPricing.js";
-import { assertStockAvailable, deductStockForSale, dispatchInventoryAlertEmails } from "./inventoryService.js";
+import { deductStockForSale, dispatchInventoryAlertEmails } from "./inventoryService.js";
+import { getProduct, parseRequestedSku, PH_METER_SKU } from "./productCatalog.js";
+import { nextOrderNumber } from "./orderNumber.js";
 import { logPaymentEvent, triggerOrderFulfillmentAsync } from "./confirmRazorpayPayment.js";
 import { triggerOrderPlacedWhatsAppAsync } from "./interaktOrderPlacedService.js";
 import { triggerCalibrationVideoWhatsAppAsync } from "./interaktCalibrationVideoService.js";
@@ -108,11 +110,11 @@ async function writeCodAudit(db, orderId, actorId, method) {
   ).catch((error) => console.warn("Lead confirm audit failed", { message: error?.message }));
 }
 
-function afterOrderConfirmed({ orderId, orderNumber, customerName, phone, total, whatsappConsent, notify }) {
+function afterOrderConfirmed({ orderId, orderNumber, customerName, phone, total, whatsappConsent, notify, sku }) {
   triggerOrderFulfillmentAsync(orderId);
   if (!notify) return;
   triggerOrderPlacedWhatsAppAsync({ orderDbId: orderId, customerName, customerPhone: phone, orderId: orderNumber, orderAmount: total });
-  triggerCalibrationVideoWhatsAppAsync({ orderDbId: orderId, customerName, customerPhone: phone, orderId: orderNumber, whatsappConsent });
+  if (getProduct(sku).sendCalibrationVideo) triggerCalibrationVideoWhatsAppAsync({ orderDbId: orderId, customerName, customerPhone: phone, orderId: orderNumber, whatsappConsent });
   scheduleMetaPurchase({ id: orderId });
 }
 
@@ -178,6 +180,7 @@ async function lockCheckoutLead(client, source, id) {
       state: data.state || row.state,
       pincode: data.pincode || row.pincode,
       quantity: Number(data.quantity || row.quantity) || 1,
+      sku: data.sku || data.product_sku || data.product_id || row.product_id || PH_METER_SKU,
       promo_code: data.promo_code || row.promo_code || null,
     };
     return { row, orderData, quotedAmount: Number(row.final_amount) || 0, invoiceHash: null, declarationAt: null };
@@ -215,21 +218,21 @@ export async function confirmCodLead(attemptId, { source = "cod_advance", refere
     const lead = await lockCheckoutLead(client, source, id);
     const normalized = normalizeLeadOrderData(lead.orderData);
     orderData = normalized.orderData;
+    const product = parseRequestedSku(orderData);
+    if (product.error) throw leadError("This lead has an unknown or mixed product selection. Create the order with the correct products instead.", 422);
+    orderData.sku = product.sku;
     if (normalized.missing.length) {
       throw leadError(`This lead is missing the customer's ${normalized.missing.join(", ")}. Use + Add COD Order with the full details instead.`, 422);
     }
 
     const pricing = await resolveOrderPricing(orderData);
     if (pricing.error) throw leadError(`Could not price this order: ${pricing.error}`, 422);
-    const financial = buildFinancialSnapshot(pricing);
+    const financial = buildFinancialSnapshot(pricing, { gstRate: getProduct(orderData.sku).gstRate });
     if (lead.quotedAmount > 0 && round2(financial.finalTotal) !== round2(lead.quotedAmount)) {
       throw leadError(`The price changed from ₹${round2(lead.quotedAmount)} to ₹${round2(financial.finalTotal)} since the customer checked out. Use Add COD Order with the agreed price instead.`, 422);
     }
     const split = manualAdvanceSplit(financial.finalTotal, orderData.quantity);
     if (split.advance <= 0) throw leadError("Order total must be positive.", 422);
-
-    const stock = await assertStockAvailable(orderData.quantity);
-    if (!stock.ok) throw leadError(stock.message || "Not enough stock for this order.", 409);
 
     const inserted = await insertCodAdvanceOrder(client, {
       orderData,
@@ -244,7 +247,10 @@ export async function confirmCodLead(attemptId, { source = "cod_advance", refere
       payment: { id: ref },
     });
     const orderId = inserted.insertId;
-    const orderNumber = `TAQ-${String(orderId).padStart(6, "0")}`;
+    if (orderData.sku !== PH_METER_SKU) {
+      await client.query("UPDATE orders SET sku = ? WHERE id = ?", [orderData.sku, orderId]);
+    }
+    const orderNumber = await nextOrderNumber({ orderId, sku: orderData.sku }, { query: (sql, params) => client.query(sql, params) });
     await client.query(
       "UPDATE orders SET order_number = ?, invoice_access_token_hash = ? WHERE id = ?",
       [orderNumber, lead.invoiceHash, orderId]
@@ -264,7 +270,7 @@ export async function confirmCodLead(attemptId, { source = "cod_advance", refere
       );
     }
     const stockResult = await deductStockForSale(client, {
-      orderId, orderNumber, quantity: orderData.quantity, isTestOrder: false, reason: "COD order (QR partial payment)",
+      orderId, orderNumber, quantity: orderData.quantity, sku: orderData.sku, isTestOrder: false, reason: "COD order (QR partial payment)",
     });
     if (stockResult.status === "insufficient_stock") throw leadError("Not enough stock to place this order.", 409);
     inventoryEmails = stockResult.pendingEmails || [];
@@ -288,6 +294,7 @@ export async function confirmCodLead(attemptId, { source = "cod_advance", refere
     phone: orderData.phone,
     total: created.total,
     whatsappConsent: orderData.whatsapp_updates_consent,
+    sku: orderData.sku,
     notify,
   });
   return created;
@@ -330,7 +337,7 @@ export async function confirmOnlineLead(orderId, { reference, method, paidOn, ac
     );
     const stockResult = await deductStockForSale(client, {
       orderId: id, orderNumber: order.order_number, quantity: order.quantity,
-      isTestOrder: Boolean(Number(order.is_test_order)), reason: "COD order (QR partial payment)",
+      sku: order.sku || PH_METER_SKU, isTestOrder: Boolean(Number(order.is_test_order)), reason: "COD order (QR partial payment)",
     });
     if (stockResult.status === "insufficient_stock") throw leadError("Not enough stock to confirm this order.", 409);
     inventoryEmails = stockResult.pendingEmails || [];
@@ -353,6 +360,7 @@ export async function confirmOnlineLead(orderId, { reference, method, paidOn, ac
     phone: order.phone,
     total: split.total,
     whatsappConsent: Boolean(Number(order.whatsapp_updates_consent)),
+    sku: order.sku || PH_METER_SKU,
     notify,
   });
   return { orderId: id, orderNumber: order.order_number, ...split };
