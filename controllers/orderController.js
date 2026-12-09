@@ -233,20 +233,23 @@ const exportDate = (value) => {
 
 function exportShipmentLabel(order) {
   const status = exportText(order.fulfillment_status).toLowerCase();
-  const shipment = exportText(order.shipment_status).toLowerCase();
-  const tracking = exportText(order.tracking_status).toLowerCase();
-  if (status === "unfulfilled" && !order.waybill && !order.shipment_error) return "Unfulfilled";
-  if (status === "ready_to_ship" || order.waybill) return "Ready to Ship";
-  if (status === "pickup_requested") return "Pickup Requested";
-  if (status === "picked_up") return "Picked Up";
-  if (status === "in_transit") return "In Transit";
-  if (status === "out_for_delivery") return "Out for Delivery";
-  if (status === "delivered") return "Delivered";
-  if (status === "ndr" || shipment.includes("ndr") || tracking.includes("ndr")) return "NDR / Exceptions";
-  if (status === "rto") return "RTO / Returning";
-  if (status === "returned") return "Returned";
-  if (status === "delivery_failed" || shipment.includes("fail") || tracking.includes("fail") || order.shipment_error) return "Failed";
-  return "Shipment Created";
+  const labels = { unfulfilled: "Unfulfilled", ready_to_ship: "Ready to Ship", shipment_created: "Shipment Created", pickup_requested: "Pickup Requested", picked_up: "Picked Up", in_transit: "In Transit", out_for_delivery: "Out for Delivery", delivered: "Delivered", delivery_failed: "Failed", pickup_failed: "Pickup Failed", ndr: "NDR / Exceptions", rto: "RTO / Returning", cancelled: "Cancelled", returned: "Returned" };
+  if (status && status !== "unfulfilled" && labels[status]) return labels[status];
+  const shipment = exportText(order.shipment_status || "Not Created").toLowerCase().replace(/_/g, " ");
+  const tracking = exportText(order.tracking_status).toLowerCase().replace(/_/g, " ");
+  const has = (value) => value != null && exportText(value) !== "" && exportText(value) !== "—" && exportText(value).toLowerCase() !== "null";
+  if (tracking.includes("delivered") || tracking === "dlvd") return "Delivered";
+  if (tracking.includes("ndr") || shipment.includes("ndr")) return "NDR / Exceptions";
+  if (tracking.includes("exception") || shipment.includes("fail") || shipment.includes("error") || (has(order.shipment_error) && !has(order.waybill))) return "Failed";
+  if (tracking.includes("out for delivery") || /\bofd\b/.test(tracking)) return "Out for Delivery";
+  if (tracking.includes("transit")) return "In Transit";
+  if (tracking.includes("picked up") || tracking.includes("pickup done")) return "Picked Up";
+  const pickup = exportText(order.pickup_status).toLowerCase().replace(/_/g, " ");
+  if (["requested", "confirmed", "successful", "success", "pickup requested"].includes(pickup) && has(order.pickup_requested_at)) return "Pickup Requested";
+  if (has(order.label_data)) return "Label Generated";
+  if (shipment && shipment !== "not created" && !shipment.startsWith("not ") && !shipment.includes("fail") && !shipment.includes("error") && (["created", "success", "successful", "confirmed"].includes(shipment) || shipment.includes("created"))) return "Shipment Created";
+  if (has(order.waybill)) return "Ready to Ship";
+  return labels[status] || "Unfulfilled";
 }
 
 function matchesExportMetric(order, metric) {
@@ -303,9 +306,10 @@ export function filterOrdersForExport(rows, input = {}) {
   const payment = exportText(filters.paymentFilter || "All");
   const paymentMode = exportText(filters.paymentModeFilter || "All");
   const shipment = exportText(filters.shipmentFilter || "All");
+  const product = exportText(filters.productFilter || "All");
   const metric = exportText(filters.metricFilter);
   const hasActiveFilter = Boolean(startDate || endDate || search || metric || filters.unseenOnly === true ||
-    status !== "All" || payment !== "All" || paymentMode !== "All" || shipment !== "All");
+    status !== "All" || payment !== "All" || paymentMode !== "All" || shipment !== "All" || product !== "All");
   if (!allTime && selectedIds.size === 0 && !hasActiveFilter) return [];
 
   return rows.filter((order) => {
@@ -322,6 +326,7 @@ export function filterOrdersForExport(rows, input = {}) {
       if (normalizedMode !== "COD" || !order.cod_advance_status) return false;
     } else if (paymentMode !== "All" && normalizedMode !== paymentMode) return false;
     if (shipment !== "All" && exportShipmentLabel(order) !== shipment) return false;
+    if (product !== "All" && (order.sku || "telaqua-ph-meter") !== product) return false;
     if (filters.unseenOnly === true && Boolean(order.is_seen)) return false;
     if (search) {
       const haystack = [order.order_number, order.customer_name, order.phone, order.email, order.product_name, order.waybill, order.promo_code, order.city]
