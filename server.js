@@ -63,9 +63,11 @@ try {
     startPincodeGeocodeSync();
     startOrderPushWorker();
     // Existing confirmed COD orders were never written to inventory history.
-    backfillCodOrderSales().catch((error) => {
-      console.error("COD inventory backfill error:", error?.message || error);
-    });
+    if (process.env.TELAQUA_SANDBOX !== "true") {
+      backfillCodOrderSales().catch((error) => {
+        console.error("COD inventory backfill error:", error?.message || error);
+      });
+    }
     // Sale source must come from the explicit order record. Do not infer or
     // rewrite historical COD payment/source fields when the server starts.
   });

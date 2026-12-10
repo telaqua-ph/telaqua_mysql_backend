@@ -1,0 +1,10 @@
+node_modules
+.env
+.env.*
+!.env.example
+.git
+coverage
+dist
+*.log
+public/invoices/*.pdf
+scripts/_*.js

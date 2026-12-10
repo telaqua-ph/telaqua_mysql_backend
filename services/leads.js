@@ -22,20 +22,18 @@ export function onlineLeadPredicate(alias = "o") {
 
 /** Unpaid online orders for the Leads page, newest first. */
 export async function listOnlineLeadOrders({ limit = 500 } = {}) {
+  const safeLimit = Math.max(1, Math.min(1000, Math.floor(Number(limit) || 500)));
   const sql = (withSku) => `SELECT o.id, o.order_number, o.customer_name, o.phone, o.email, o.address, o.city,
             o.state, o.pincode, o.quantity, o.total_amount, o.final_total, o.promo_code,
-            o.payment_status, o.payment_method, o.payment_mode, o.created_at, o.updated_at${withSku ? ", o.sku" : ""}
+            o.payment_status, o.payment_method, o.payment_mode, o.created_at, o.updated_at${withSku ? ', o.sku' : ''}
      FROM orders o
      WHERE ${onlineLeadPredicate("o")}
      ORDER BY o.created_at DESC, o.id DESC
-     LIMIT ?`;
+     LIMIT ${safeLimit}`;
   try {
-    const { rows } = await query(sql(true), [Number(limit) || 500]);
-    return rows;
+    return (await query(sql(true))).rows;
   } catch (error) {
-    // orders.sku not migrated yet: every order is a pH meter order.
-    if (error?.code !== "ER_BAD_FIELD_ERROR") throw error;
-    const { rows } = await query(sql(false), [Number(limit) || 500]);
-    return rows;
+    if (error?.code !== 'ER_BAD_FIELD_ERROR') throw error;
+    return (await query(sql(false))).rows;
   }
 }

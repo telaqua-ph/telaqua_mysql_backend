@@ -862,9 +862,8 @@ export async function getInventoryHistory({ sku, limit = 50, offset = 0 } = {}) 
     params.push(sku);
     where = `WHERE h.sku = ?`;
   }
-  const lim = Math.min(Math.max(Number(limit) || 50, 1), 200);
-  const off = Math.max(Number(offset) || 0, 0);
-  params.push(lim, off);
+  const lim = Math.floor(Math.min(Math.max(Number(limit) || 50, 1), 200));
+  const off = Math.floor(Math.min(Math.max(Number(offset) || 0, 0), 1000000));
 
   const { rows } = await query(
     `SELECT h.*, COALESCE(h.order_number, o.order_number) AS order_number, a.full_name AS admin_name,
@@ -875,7 +874,7 @@ export async function getInventoryHistory({ sku, limit = 50, offset = 0 } = {}) 
      LEFT JOIN inventory i ON i.id = h.inventory_id
      ${where}
      ORDER BY h.created_at DESC
-     LIMIT ? OFFSET ?`,
+     LIMIT ${lim} OFFSET ${off}`,
     params
   );
   return rows;
@@ -1055,15 +1054,14 @@ export async function updateLowStockThreshold({
 }
 
 export async function listNotifications({ unreadOnly = false, limit = 50 } = {}) {
-  const lim = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const lim = Math.floor(Math.min(Math.max(Number(limit) || 50, 1), 200));
   const where = unreadOnly ? "WHERE is_read = 0" : "";
 
   const { rows } = await query(
     `SELECT * FROM admin_notifications
      ${where}
      ORDER BY created_at DESC
-     LIMIT ?`,
-    [lim]
+     LIMIT ${lim}`
   );
 
   const countResult = await query(

@@ -62,7 +62,8 @@ export async function assertSachetPacksAvailable(packs) {
 let columnReady = null;
 export function ensureSachetAddonNumberColumn({ query = defaultQuery } = {}) {
   if (!columnReady) {
-    columnReady = query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS sachet_addon_number VARCHAR(20) NULL`)
+    columnReady = query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'orders' AND COLUMN_NAME = 'sachet_addon_number'")
+      .then(({ rows }) => rows.length ? undefined : query('ALTER TABLE orders ADD COLUMN sachet_addon_number VARCHAR(20) NULL'))
       .catch((error) => { columnReady = null; throw error; });
   }
   return columnReady;

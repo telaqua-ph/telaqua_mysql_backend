@@ -25,6 +25,7 @@ function adminId(req) {
 /** Bring Inventory History in line with the top card before showing the numbers. Never blocks the page. */
 let syncRunning = null;
 async function syncReturnedStock() {
+  if (process.env.TELAQUA_SANDBOX === "true") return;
   if (!syncRunning) {
     syncRunning = (async () => {
       try {

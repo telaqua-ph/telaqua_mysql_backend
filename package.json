@@ -27,7 +27,8 @@
     "migrate:admin-web-push": "node scripts/migrate-admin-web-push.js",
     "migrate:cod-advance-fee": "node scripts/migrate-cod-advance-fee.js",
     "migrate:checkout-leads": "node scripts/migrate-checkout-leads.js",
-    "test": "node --test --test-isolation=none"
+    "test": "node --test --test-isolation=none",
+    "db:setup": "node scripts/local-db-setup.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

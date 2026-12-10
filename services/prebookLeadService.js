@@ -50,9 +50,10 @@ export function ensurePrebookTable({ query = defaultQuery } = {}) {
   if (!ensured) {
     ensured = (async () => {
       await query(CREATE_SQL);
-      // MariaDB: ADD COLUMN IF NOT EXISTS is safe to run every start.
+      const { rows } = await query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'prebook_leads'");
+      const existing = new Set(rows.map((row) => row.COLUMN_NAME || row.column_name));
       for (const [column, definition] of PREBOOK_BOOKING_COLUMNS) {
-        await query(`ALTER TABLE prebook_leads ADD COLUMN IF NOT EXISTS ${column} ${definition}`);
+        if (!existing.has(column)) await query(`ALTER TABLE prebook_leads ADD COLUMN ${column} ${definition}`);
       }
     })().catch((error) => { ensured = null; throw error; });
   }

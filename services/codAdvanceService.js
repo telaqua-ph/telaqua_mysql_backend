@@ -476,6 +476,7 @@ export function leadsStartEpochSeconds() {
  *   on its own.
  */
 export async function listUnpaidCodCheckouts({ limit = 500 } = {}) {
+  const safeLimit = Math.max(1, Math.min(1000, Math.floor(Number(limit) || 500)));
   const { rows } = await query(
     `SELECT cap.id, cap.status, cap.amount_paise, cap.product_amount, cap.failure_reason,
             cap.razorpay_order_id, cap.created_at, cap.updated_at,
@@ -505,8 +506,8 @@ export async function listUnpaidCodCheckouts({ limit = 500 } = {}) {
            )
        )
      ORDER BY cap.created_at DESC, cap.id DESC
-     LIMIT ?`,
-    [leadsStartEpochSeconds(), Number(limit) || 500]
+     LIMIT ${safeLimit}`,
+    [leadsStartEpochSeconds()]
   );
 
   const seenPhones = new Set();

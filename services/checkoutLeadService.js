@@ -41,12 +41,13 @@ export async function deleteCheckoutLead(leadId) {
 }
 
 export async function listCheckoutLeads({ limit = 500 } = {}) {
+  const safeLimit = Math.max(1, Math.min(1000, Math.floor(Number(limit) || 500)));
   const { rows } = await query(
     `SELECT id, lead_status, customer_name, phone, email, address, city, state, pincode,
        product_name, product_id, quantity, original_amount, discount_amount, final_amount AS product_amount,
        promo_code, payment_method, created_at, last_activity_at AS updated_at
      FROM checkout_leads WHERE lead_status <> 'converted'
-     ORDER BY last_activity_at DESC LIMIT ?`, [Number(limit) || 500]
+     ORDER BY last_activity_at DESC LIMIT ${safeLimit}`
   );
   return rows;
 }
