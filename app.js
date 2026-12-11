@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
+import { checkoutPause } from "./middleware/checkoutPause.js";
 
 import authRoutes from "./routes/auth.js";
 import ordersRoutes from "./routes/orders.js";
@@ -171,6 +172,9 @@ app.get("/health", (req, res) => {
     message: "Tel-Aqua API is healthy",
   });
 });
+
+// Block new checkout initiation when explicitly paused; never block payment callbacks.
+app.use("/api", checkoutPause);
 
 // Admin Activity Log: records which admin changed what (must run before the routes).
 app.use("/api", adminActivityLogger);
