@@ -8,14 +8,14 @@ import { buildSwipePayload } from "../services/invoiceService.js";
 
 test("sachet_packs: only whole numbers 0–10, only with the pH meter", () => {
   assert.equal(parseSachetPacks({}).packs, 0);
-  assert.equal(parseSachetPacks({ sachet_packs: 2 }, "telaqua-ph-meter").packs, 2);
+  assert.equal(parseSachetPacks({ sachet_packs: 2 }, "PHM-001").packs, 2);
   assert.match(parseSachetPacks({ sachet_packs: 11 }).error, /0 to 10/);
   assert.match(parseSachetPacks({ sachet_packs: 1.5 }).error, /0 to 10/);
-  assert.match(parseSachetPacks({ sachet_packs: 1 }, "ph-buffer-sachet-3").error, /pH meter/);
+  assert.match(parseSachetPacks({ sachet_packs: 1 }, "PHB-002").error, /pH meter/);
 });
 
 test("meter price + packs × ₹499 (no coupon on sachets)", async () => {
-  const p = await resolveOrderPricing({ quantity: 1, promo_code: null, sku: "telaqua-ph-meter", sachet_packs: 2 });
+  const p = await resolveOrderPricing({ quantity: 1, promo_code: null, sku: "PHM-001", sachet_packs: 2 });
   assert.equal(p.total_amount, 2999 + 998);
   assert.equal(p.original_amount, 2999 + 998);
   assert.equal(p.unit_price, 2999);
@@ -27,7 +27,7 @@ test("meter price + packs × ₹499 (no coupon on sachets)", async () => {
 });
 
 test("no packs: pricing unchanged", async () => {
-  const p = await resolveOrderPricing({ quantity: 1, promo_code: null, sku: "telaqua-ph-meter" });
+  const p = await resolveOrderPricing({ quantity: 1, promo_code: null, sku: "PHM-001" });
   assert.equal(p.total_amount, 2999);
   assert.equal(p.sachet_packs, undefined);
 });

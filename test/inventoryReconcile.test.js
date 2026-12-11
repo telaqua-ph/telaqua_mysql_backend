@@ -15,7 +15,7 @@ function fakeDb({ stock, history, orders }) {
     if (/FROM orders o WHERE o.id IN/.test(sql)) {
       return { rows: params.map((id) => state.orders[id] && ({ id, order_number: `TAQ-${id}`, ...state.orders[id] })).filter(Boolean) };
     }
-    if (/SELECT \* FROM inventory WHERE sku/.test(sql)) return { rows: [{ id: 1, sku: "telaqua-ph-meter", current_stock: state.stock, low_stock_threshold: 10 }] };
+    if (/SELECT \* FROM inventory WHERE sku/.test(sql)) return { rows: [{ id: 1, sku: "PHM-001", current_stock: state.stock, low_stock_threshold: 10 }] };
     if (/WHERE order_id = \? AND sku/.test(sql)) return { rows: [{ net_units: netFor((h) => h.order_id === params[0]) }] };
     if (/WHERE order_id IS NULL AND sku/.test(sql)) return { rows: [{ net_units: netFor((h) => h.order_id == null) }] };
     if (/^UPDATE inventory SET current_stock/.test(sql.trim())) { state.stock = params[0]; return { rows: [] }; }

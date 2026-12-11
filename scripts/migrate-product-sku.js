@@ -1,8 +1,8 @@
 /**
  * Additive migration for sachet orders on live Hostinger MySQL.
- *  - orders.sku (default 'telaqua-ph-meter', so every existing order stays a pH meter order)
+ *  - orders.sku (default 'PHM-001', so every existing order stays a pH meter order)
  *  - order_sequence_tas (TAS-000001… numbering)
- *  - inventory row for ph-buffer-sachet-3 (stock 0)
+ *  - inventory row for PHB-002 (stock 0)
  *  - prebook_leads table (Admin → Prebook Leads)
  *  - orders.sachet_addon* columns (sales team sachet add-on)
  * Inspects information_schema first; safe to run more than once. Never drops anything.
@@ -37,9 +37,9 @@ async function main() {
     if (await hasColumn(client, "orders", "sku")) {
       console.log("orders.sku already exists.");
     } else {
-      console.log("Adding orders.sku (default telaqua-ph-meter)…");
+      console.log("Adding orders.sku (default PHM-001)…");
       await client.query(
-        `ALTER TABLE orders ADD COLUMN sku VARCHAR(64) NOT NULL DEFAULT 'telaqua-ph-meter'`
+        `ALTER TABLE orders ADD COLUMN sku VARCHAR(64) NOT NULL DEFAULT 'PHM-001'`
       );
     }
     if (!(await hasIndex(client, "orders", "idx_orders_sku"))) {
@@ -85,7 +85,7 @@ async function main() {
 
     const inserted = await client.query(
       `INSERT IGNORE INTO inventory (sku, product_name, current_stock, low_stock_threshold)
-       VALUES ('ph-buffer-sachet-3', 'pH Buffer Sachet Set (Pack of 3)', 0, 50)`
+       VALUES ('PHB-002', 'pH Buffer Sachet Set (Pack of 3)', 0, 50)`
     );
     console.log(inserted.rowCount ? "Sachet inventory row created (stock 0)." : "Sachet inventory row already exists.");
 
@@ -105,18 +105,18 @@ async function main() {
       await client.query("BEGIN");
       try {
         const before = (await client.query(
-          `SELECT current_stock FROM inventory WHERE sku = 'ph-buffer-sachet-3'`
+          `SELECT current_stock FROM inventory WHERE sku = 'PHB-002'`
         )).rows[0];
         await client.query(
           `UPDATE inventory_history
            SET quantity_change = quantity_change * 3, previous_stock = previous_stock * 3, new_stock = new_stock * 3
-           WHERE sku = 'ph-buffer-sachet-3'`
+           WHERE sku = 'PHB-002'`
         );
         await client.query(
           `UPDATE inventory
            SET current_stock = current_stock * 3, low_stock_threshold = low_stock_threshold * 3,
                product_name = 'pH Buffer Sachets (single)'
-           WHERE sku = 'ph-buffer-sachet-3'`
+           WHERE sku = 'PHB-002'`
         );
         await client.query(`INSERT INTO app_migrations (name) VALUES (?)`, [MARK]);
         await client.query("COMMIT");

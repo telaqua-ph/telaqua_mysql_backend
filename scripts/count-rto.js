@@ -53,7 +53,7 @@ try {
   const [{ n: returnLines, qty: returnQty }] = await one(
     `SELECT COUNT(DISTINCT order_id) AS n, COALESCE(SUM(quantity_change), 0) AS qty
      FROM inventory_history WHERE type = 'RETURN' AND order_id IS NOT NULL
-       AND (sku IS NULL OR sku = 'telaqua-ph-meter')`
+       AND (sku IS NULL OR sku = 'PHM-001')`
   ).catch(() => one(
     `SELECT COUNT(DISTINCT order_id) AS n, COALESCE(SUM(quantity_change), 0) AS qty
      FROM inventory_history WHERE type = 'RETURN' AND order_id IS NOT NULL`

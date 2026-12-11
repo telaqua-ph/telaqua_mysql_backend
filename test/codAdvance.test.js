@@ -12,7 +12,7 @@ import {
   markCodAdvanceFailed,
   setCodAdvanceRazorpayClientForTests,
 } from "../services/codAdvanceService.js";
-import { verifyCodAdvancePayment } from "../controllers/codAdvanceController.js";
+import { createCodAdvanceOrder, verifyCodAdvancePayment } from "../controllers/codAdvanceController.js";
 import { createWebsiteCodOrder } from "../controllers/orderController.js";
 import { buildSwipePayload } from "../services/invoiceService.js";
 import { PRODUCT_PRICE } from "../services/orderPricing.js";
@@ -70,7 +70,7 @@ function fakeDb() {
         id, final_total: params[9], total_amount: params[9], payment_mode: "cod", payment_status: "Pending",
         order_status: "Confirmed", cod_advance_fee: params[21], cod_advance_status: "paid",
         cod_advance_razorpay_order_id: params[22], cod_advance_razorpay_payment_id: params[23],
-        cod_amount_due: params[24],
+        cod_amount_due: params[25],
       });
       return { rows: [], insertId: id, rowCount: 1 };
     }
@@ -88,7 +88,7 @@ function fakeDb() {
       return {
         rows: [{
           id: 1,
-          sku: "telaqua-ph-meter",
+          sku: "PHM-001",
           product_name: "Tel-Aqua pH Meter",
           current_stock: 500,
           low_stock_threshold: 10,
@@ -285,12 +285,26 @@ test("verify endpoint with a valid signature returns the order and payment break
   });
 });
 
-test("website COD without the ₹199 partial payment is refused while it is required", async () => {
+test("affiliate COD without the partial payment is refused", async () => {
   delete process.env.COD_ADVANCE_FEE_ENABLED;
-  const res = mockRes();
-  await createWebsiteCodOrder({ body: { customer_name: "x" } }, res);
-  assert.equal(res.statusCode, 409);
-  assert.equal(res.body.code, "COD_PARTIAL_PAYMENT_REQUIRED");
+  for (const promo_code of ['RUCHITHA50', 'sruthi50']) {
+    const res = mockRes();
+    await createWebsiteCodOrder({ body: { customer_name: "x", promo_code } }, res);
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.body.code, "COD_PARTIAL_PAYMENT_REQUIRED");
+  }
+  const alternateField = mockRes();
+  await createWebsiteCodOrder({ body: { coupon_code: "RUCHITHA50" } }, alternateField);
+  assert.equal(alternateField.statusCode, 409);
+});
+
+test("normal offers cannot initiate an affiliate COD advance", async () => {
+  for (const promo_code of ["POND40", "", "OTHER50"]) {
+    const res = mockRes();
+    await createCodAdvanceOrder({ body: { promo_code } }, res);
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.body.code, "COD_PARTIAL_PAYMENT_NOT_AVAILABLE");
+  }
 });
 
 test("website COD endpoint validates the body when the partial payment is switched off", async () => {

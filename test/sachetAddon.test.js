@@ -33,14 +33,14 @@ function fakeDb({ order, stock = 10, shipment = false }) {
   return { state, db: { connect: async () => client } };
 }
 
-const meterOrder = { id: 7, order_number: "TAQ-001640", sku: "telaqua-ph-meter", order_status: "Confirmed", waybill: null, sachet_addon: "none", sachet_addon_qty: 0 };
+const meterOrder = { id: 7, order_number: "TAQ-001640", sku: "PHM-001", order_status: "Confirmed", waybill: null, sachet_addon: "none", sachet_addon_qty: 0 };
 
 test("adding a free sachet takes 1 from sachet stock only, linked to the meter order", async () => {
   const { state, db } = fakeDb({ order: meterOrder, stock: 10 });
   const out = await setSachetAddon({ orderId: 7, input: normalizeAddonInput({ sachet_addon: "free" }), adminId: 3 }, { db });
   assert.equal(state.stock, 9);
   assert.equal(out.stock_change, -1);
-  assert.deepEqual(state.history.map((h) => [h.sku, h.change, h.type, h.order_id, h.order_number]), [["ph-buffer-sachet-3", -1, "SALE", 7, null]]);
+  assert.deepEqual(state.history.map((h) => [h.sku, h.change, h.type, h.order_id, h.order_number]), [["PHB-002", -1, "SALE", 7, null]]);
   assert.match(state.history[0].reason, /Free sachet add-on with TAQ-001640/);
   assert.equal(state.committed, true);
 });
@@ -55,17 +55,17 @@ test("changing 2 paid → none gives both packs back", async () => {
 
 test("blocked after the courier is booked, on sachet orders, and when stock is short", async () => {
   await assert.rejects(setSachetAddon({ orderId: 7, input: normalizeAddonInput({ sachet_addon: "free" }) }, { db: fakeDb({ order: meterOrder, shipment: true }).db }), /courier is already booked/);
-  await assert.rejects(setSachetAddon({ orderId: 7, input: normalizeAddonInput({ sachet_addon: "free" }) }, { db: fakeDb({ order: { ...meterOrder, sku: "ph-buffer-sachet-3" } }).db }), /already a sachet order/);
+  await assert.rejects(setSachetAddon({ orderId: 7, input: normalizeAddonInput({ sachet_addon: "free" }) }, { db: fakeDb({ order: { ...meterOrder, sku: "PHB-002" } }).db }), /already a sachet order/);
   await assert.rejects(setSachetAddon({ orderId: 7, input: normalizeAddonInput({ sachet_addon: "free", sachet_addon_qty: 3 }) }, { db: fakeDb({ order: meterOrder, stock: 2 }).db }), /only 2 sachets left/);
 });
 
 test("sachet counts include add-on packs; pH meter counts are unchanged", () => {
   const cols = new Set(["quantity", "sku", "sachet_addon_qty"]);
-  const sachet = productUnits(cols, "o", "ph-buffer-sachet-3");
+  const sachet = productUnits(cols, "o", "PHB-002");
   assert.match(sachet.quantityExpr, /quantity, 0\) \* 3/); // a pack is 3 sachets
   assert.match(sachet.quantityExpr, /sachet_addon_qty/);   // + 1 per add-on sachet
   assert.match(sachet.filter, /OR COALESCE\(o\.sachet_addon_qty, 0\) > 0/);
-  const meter = productUnits(cols, "o", "telaqua-ph-meter");
+  const meter = productUnits(cols, "o", "PHM-001");
   assert.equal(meter.quantityExpr, "COALESCE(o.quantity, 0)");
   assert.doesNotMatch(meter.filter, /addon/);
 });
@@ -74,12 +74,12 @@ import { deductStockForSale } from "../services/inventoryService.js";
 import { stockUnitsFor } from "../services/productCatalog.js";
 
 test("stock units: pH meter 1 per item, sachet pack 3 single sachets", () => {
-  assert.equal(stockUnitsFor("telaqua-ph-meter", 2), 2);
-  assert.equal(stockUnitsFor("ph-buffer-sachet-3", 2), 6);
+  assert.equal(stockUnitsFor("PHM-001", 2), 2);
+  assert.equal(stockUnitsFor("PHB-002", 2), 6);
 });
 
 test("a website order for 1 sachet pack takes 3 sachets from stock; a pH meter takes 1", async () => {
-  for (const [sku, expected] of [["ph-buffer-sachet-3", 297], ["telaqua-ph-meter", 299]]) {
+  for (const [sku, expected] of [["PHB-002", 297], ["PHM-001", 299]]) {
     let stock = 300;
     const history = [];
     const client = {

@@ -6,8 +6,15 @@
  * the pH meter path behaves exactly as before.
  */
 
-export const PH_METER_SKU = "telaqua-ph-meter";
-export const SACHET_SKU = "ph-buffer-sachet-3";
+export const PH_METER_SKU = "PHM-001";
+export const SACHET_SKU = "PHB-002";
+
+export function normalizeProductSku(value) {
+  const sku = String(value || "").trim().toLowerCase();
+  if (["phm-001", "telaqua-ph-meter", "tel-aqua-ph-meter"].includes(sku)) return PH_METER_SKU;
+  if (["phb-002", "ph-buffer-sachet-3"].includes(sku)) return SACHET_SKU;
+  return String(value || "").trim();
+}
 
 function positiveNumber(value, fallback) {
   const n = Number(value);
@@ -55,7 +62,7 @@ function catalog(env = process.env) {
 
 export function getProduct(sku, env = process.env) {
   const all = catalog(env);
-  return all[sku] || all[PH_METER_SKU];
+  return all[normalizeProductSku(sku)] || all[PH_METER_SKU];
 }
 
 /** Product for an order row (rows without a sku are pH meter orders). */
@@ -64,7 +71,7 @@ export function productForOrder(order, env = process.env) {
 }
 
 export function isSachetOrder(order) {
-  return String(order?.sku || "") === SACHET_SKU;
+  return normalizeProductSku(order?.sku) === SACHET_SKU;
 }
 
 /**
@@ -77,9 +84,8 @@ export function parseRequestedSku(body) {
   if (raw === undefined || raw === null || String(raw).trim() === "") {
     return { sku: PH_METER_SKU };
   }
-  const value = String(raw).trim().toLowerCase();
-  if (value === PH_METER_SKU || value === "tel-aqua-ph-meter") return { sku: PH_METER_SKU };
-  if (value === SACHET_SKU) return { sku: SACHET_SKU };
+  const value = normalizeProductSku(raw);
+  if (value === PH_METER_SKU || value === SACHET_SKU) return { sku: value };
   return { error: "Unknown product" };
 }
 
