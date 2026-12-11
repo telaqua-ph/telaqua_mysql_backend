@@ -8,6 +8,7 @@
 import { isMissingTableError } from "../lib/dbErrors.js";
 import { archiveDeletedOrder, ensureDeletedOrdersTable, listDeletedOrders } from "../services/deletedOrdersService.js";
 import { query } from "../config/db.js";
+import { requiresAffiliateCodAdvance } from "../utils/codAffiliate.js";
 import {
   ensureWhatsappConsentColumns,
   parseWhatsappConsent,
@@ -326,7 +327,7 @@ export function filterOrdersForExport(rows, input = {}) {
       if (normalizedMode !== "COD" || !order.cod_advance_status) return false;
     } else if (paymentMode !== "All" && normalizedMode !== paymentMode) return false;
     if (shipment !== "All" && exportShipmentLabel(order) !== shipment) return false;
-    if (product !== "All" && (order.sku || "telaqua-ph-meter") !== product) return false;
+    if (product !== "All" && (order.sku || "PHM-001") !== product) return false;
     if (filters.unseenOnly === true && Boolean(order.is_seen)) return false;
     if (search) {
       const haystack = [order.order_number, order.customer_name, order.phone, order.email, order.product_name, order.waybill, order.promo_code, order.city]
@@ -1668,6 +1669,10 @@ export async function createWebsiteCodOrder(req, res) {
         success: false,
         message: "Invalid JSON body",
       });
+    }
+
+    if (requiresAffiliateCodAdvance(body.promo_code || body.coupon_code)) {
+      return res.status(409).json({ success: false, code: "COD_PARTIAL_PAYMENT_REQUIRED", message: "This affiliate offer requires the COD partial payment before the order is placed." });
     }
 
     const validation = validateWebsiteCodOrder(body);

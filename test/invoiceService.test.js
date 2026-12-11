@@ -68,13 +68,13 @@ test("discounted taxable value, GST, Razorpay payment and Swipe total match", ()
 
 test("invoice descriptions follow the ordered product", async () => {
   for (const [sku, name] of [
-    ["telaqua-ph-meter", "PH meter"],
-    ["ph-buffer-sachet-3", "pH Buffer Sachet Set — Pack of 3"],
+    ["PHM-001", "PH meter"],
+    ["PHB-002", "pH Buffer Sachet Set — Pack of 3"],
   ]) {
     const itemOrder = order({ sku });
     assert.equal(buildSwipePayload(itemOrder).items[0].name, name);
     const pdf = await generateLocalInvoicePdf(itemOrder);
-    assert.ok(pdfVisibleText(pdf.buffer).includes(sku === "ph-buffer-sachet-3" ? "pH Buffer Sachet Set" : "PH meter"));
+    assert.ok(pdfVisibleText(pdf.buffer).includes(sku === "PHB-002" ? "pH Buffer Sachet Set" : "PH meter"));
   }
 });
 

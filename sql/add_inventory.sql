@@ -1,4 +1,4 @@
--- Inventory management for Tel-Aqua single product (telaqua-ph-meter).
+-- Inventory management for Tel-Aqua single product (PHM-001).
 -- Run once against Neon/PostgreSQL before deploying inventory features.
 
 CREATE TABLE IF NOT EXISTS inventory (
@@ -67,5 +67,5 @@ CREATE INDEX IF NOT EXISTS inventory_history_created_idx
 
 -- Seed default product row (adjust initial stock before go-live).
 INSERT INTO inventory (sku, product_name, current_stock, low_stock_threshold)
-VALUES ('telaqua-ph-meter', 'Tel-Aqua pH Meter', 100, 10)
+VALUES ('PHM-001', 'Tel-Aqua pH Meter', 100, 10)
 ON CONFLICT (sku) DO NOTHING;

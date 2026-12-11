@@ -1,6 +1,6 @@
 /**
  * Inventory management — stock deduction, restock, alerts, history.
- * Single-product default SKU matches storefront catalog (telaqua-ph-meter).
+ * Single-product default SKU matches storefront catalog (PHM-001).
  */
 
 import { pool, query } from "../config/db.js";

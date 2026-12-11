@@ -40,7 +40,7 @@ test("shipment and inventory routes", () => {
   assert.equal(matchActivityRoute("PUT", "/admin/logistics/shipments/345").orderFrom, "shipment");
   assert.equal(matchActivityRoute("POST", "/admin/logistics/indiapost/orders/9/shipment").action, "india_post_booked");
   assert.equal(matchActivityRoute("POST", "/inventory/add-stock").action, "stock_added");
-  assert.equal(matchActivityRoute("PATCH", "/inventory/telaqua-ph-meter/threshold").action, "stock_threshold_changed");
+  assert.equal(matchActivityRoute("PATCH", "/inventory/PHM-001/threshold").action, "stock_threshold_changed");
 });
 
 test("diffRows lists old -> new and ignores timestamps and equal numbers", () => {

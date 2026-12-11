@@ -17,6 +17,16 @@ test("checkout without a sku is a pH meter order; unknown sku is refused", () =>
   assert.ok(parseRequestedSku({ sku: "free-meter" }).error);
 });
 
+test("old and new product identifiers resolve to the correct new SKU", () => {
+  for (const sku of ["telaqua-ph-meter", "tel-aqua-ph-meter", "PHM-001", "phm-001"]) {
+    assert.deepEqual(parseRequestedSku({ sku }), { sku: PH_METER_SKU });
+  }
+  for (const sku of ["ph-buffer-sachet-3", "PHB-002", "phb-002"]) {
+    assert.deepEqual(parseRequestedSku({ sku }), { sku: SACHET_SKU });
+  }
+  assert.equal(productForOrder({ sku: "ph-buffer-sachet-3" }).sku, SACHET_SKU);
+});
+
 test("pH meter order numbers stay TAQ-<id>", async () => {
   const query = async () => { throw new Error("must not touch the database"); };
   assert.equal(await nextOrderNumber({ orderId: 1333, sku: PH_METER_SKU }, { query }), "TAQ-001333");
@@ -50,8 +60,8 @@ test("sachets are always ₹499 each, online or COD, coupons ignored", async () 
 test("device counts are pH meter only; sachet counts need the sku column", () => {
   assert.equal(productSkuFilter(new Set(), "o"), "");
   assert.equal(productSkuFilter(new Set(), "o", SACHET_SKU), "AND FALSE");
-  assert.match(productSkuFilter(new Set(["sku"]), "o"), /= 'telaqua-ph-meter'$/);
-  assert.match(productSkuFilter(new Set(["sku"]), "o", SACHET_SKU), /= 'ph-buffer-sachet-3'$/);
+  assert.match(productSkuFilter(new Set(["sku"]), "o"), /= 'PHM-001'$/);
+  assert.match(productSkuFilter(new Set(["sku"]), "o", SACHET_SKU), /= 'PHB-002'$/);
 });
 
 test("invoices and couriers use the sachet name only for sachet orders", () => {

@@ -7,6 +7,7 @@
  */
 
 import { query } from "../config/db.js";
+import { requiresAffiliateCodAdvance } from "../utils/codAffiliate.js";
 import { getRazorpayClient } from "../config/razorpay.js";
 import { buildFinancialSnapshot, resolveOrderPricing } from "../services/orderPricing.js";
 import { assertStockAvailable } from "../services/inventoryService.js";
@@ -67,6 +68,9 @@ function orderSummary(order) {
 export async function createCodAdvanceOrder(req, res) {
   try {
     const body = req.body;
+    if (!requiresAffiliateCodAdvance(body?.promo_code || body?.coupon_code)) {
+      return res.status(400).json({ success: false, code: "COD_PARTIAL_PAYMENT_NOT_AVAILABLE", message: "COD partial payment is only available for eligible affiliate offers." });
+    }
     const validation = validateWebsiteCodOrder(body);
     if (validation.error) {
       return res.status(400).json({ success: false, message: validation.error });

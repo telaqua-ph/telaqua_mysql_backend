@@ -75,6 +75,6 @@ test("delivered export includes all matching orders with waybills and respects d
 });
 
 test("product filter is applied to exports", () => {
-  const rows = [{ ...orders[0], sku: "ph-buffer-sachet-3" }, orders[1]];
-  assert.deepEqual(filterOrdersForExport(rows, { productFilter: "ph-buffer-sachet-3" }).map(row => row.id), [1]);
+  const rows = [{ ...orders[0], sku: "PHB-002" }, orders[1]];
+  assert.deepEqual(filterOrdersForExport(rows, { productFilter: "PHB-002" }).map(row => row.id), [1]);
 });

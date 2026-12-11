@@ -3,7 +3,7 @@ import { isCodOrder } from "./paymentMode.js";
 import { shippingProductFor } from "./productCatalog.js";
 import { codCollectableAmount, isCodPartialPaidOrder } from "../lib/codPartialPayment.js";
 
-const DEFAULT_PRODUCT_SKU = "telaqua-ph-meter";
+const DEFAULT_PRODUCT_SKU = "PHM-001";
 
 const text = (value) => String(value ?? "").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
 const splitName = (name) => {

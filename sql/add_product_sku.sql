@@ -4,7 +4,7 @@
 
 -- 1) Which product each order is for. Every existing order is a pH meter order.
 ALTER TABLE orders
-  ADD COLUMN sku VARCHAR(64) NOT NULL DEFAULT 'telaqua-ph-meter';
+  ADD COLUMN sku VARCHAR(64) NOT NULL DEFAULT 'PHM-001';
 CREATE INDEX idx_orders_sku ON orders (sku);
 
 -- 2) Separate running number for sachet orders: TAS-000001, TAS-000002, …
@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS order_sequence_tas (
 
 -- 3) Sachet stock row (starts at 0 — add stock from Admin → Inventory).
 INSERT IGNORE INTO inventory (sku, product_name, current_stock, low_stock_threshold)
-VALUES ('ph-buffer-sachet-3', 'pH Buffer Sachet Set (Pack of 3)', 0, 50);
+VALUES ('PHB-002', 'pH Buffer Sachet Set (Pack of 3)', 0, 50);
 
 -- 4) Pre-book leads (DO Basic, DO Pro, pH Pro) — separate from checkout leads.
 CREATE TABLE IF NOT EXISTS prebook_leads (
@@ -52,8 +52,8 @@ ALTER TABLE orders
 
 -- 6) ONE TIME ONLY: count sachet stock in single sachets (1 pack = 3 sachets).
 --    The npm script runs this once automatically. If pasting by hand, run it only once.
--- UPDATE inventory_history SET quantity_change = quantity_change * 3, previous_stock = previous_stock * 3, new_stock = new_stock * 3 WHERE sku = 'ph-buffer-sachet-3';
--- UPDATE inventory SET current_stock = current_stock * 3, low_stock_threshold = low_stock_threshold * 3, product_name = 'pH Buffer Sachets (single)' WHERE sku = 'ph-buffer-sachet-3';
+-- UPDATE inventory_history SET quantity_change = quantity_change * 3, previous_stock = previous_stock * 3, new_stock = new_stock * 3 WHERE sku = 'PHB-002';
+-- UPDATE inventory SET current_stock = current_stock * 3, low_stock_threshold = low_stock_threshold * 3, product_name = 'pH Buffer Sachets (single)' WHERE sku = 'PHB-002';
 
 -- 7) Mixed cart: TAS number of the sachet packs bought with a pH meter.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS sachet_addon_number VARCHAR(20) NULL;
