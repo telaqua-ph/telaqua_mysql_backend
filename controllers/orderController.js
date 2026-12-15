@@ -844,7 +844,7 @@ async function ensureCodPaymentAuditTable() {
   return codPaymentAuditTableReady;
 }
 
-async function markPendingCodPaymentPaid({ id, adminId }) {
+async function setCodPaymentStatus({ id, adminId, status = "Paid" }) {
   const { rows: existing } = await query(
     `SELECT * FROM orders WHERE id = ? LIMIT 1`,
     [id]
@@ -858,37 +858,34 @@ async function markPendingCodPaymentPaid({ id, adminId }) {
   if (!isCodOrder(order)) {
     return { kind: "failed", reason: "COD payment collection is not allowed for Razorpay orders" };
   }
-  if (String(order.payment_status || "").trim().toLowerCase() === "paid") {
-    return { kind: "skipped", reason: "COD payment is already Paid" };
+  const currentStatus = String(order.payment_status || "").trim();
+  if (currentStatus.toLowerCase() === status.toLowerCase()) {
+    return { kind: "skipped", reason: `COD payment is already ${status}` };
   }
-  if (!isPendingCodPaymentEligible(order)) {
+  if (status === "Paid" && !isPendingCodPaymentEligible(order)) {
     return { kind: "failed", reason: "COD payment can only move from Pending to Paid" };
   }
 
   // Ensure the audit destination exists before making the payment transition.
   await ensureCodPaymentAuditTable();
 
-  // The conditional update makes concurrent/repeated requests safe: only the
-  // first request can change a pending COD payment and create an audit entry.
   const updated = await query(
     `UPDATE orders
-     SET payment_status = 'Paid',
-         payment_date = COALESCE(payment_date, CURRENT_TIMESTAMP),
+     SET payment_status = ?,
+         payment_date = CASE WHEN ? = 'Paid' THEN COALESCE(payment_date, CURRENT_TIMESTAMP) ELSE NULL END,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = ?
-       AND payment_mode = 'cod'
-       AND payment_status = 'Pending'
        AND LOWER(COALESCE(order_status, '')) <> 'cancelled'`,
-    [id]
+    [status, status, id]
   );
   if (!updated.rowCount) {
-    return { kind: "skipped", reason: "Order is no longer eligible for COD payment collection" };
+    return { kind: "skipped", reason: "Order is no longer eligible for a COD payment update" };
   }
 
   await query(
     `INSERT INTO cod_payment_audit_log (order_id, admin_id, action)
-     VALUES (?, ?, 'cod_payment_marked_paid')`,
-    [id, adminId]
+     VALUES (?, ?, ?)`,
+    [id, adminId, status === "Paid" ? "cod_payment_marked_paid" : "cod_payment_marked_pending"]
   );
 
   const { rows } = await query(`SELECT * FROM orders WHERE id = ?`, [id]);
@@ -2066,7 +2063,11 @@ export async function collectCodPayment(req, res) {
       });
     }
 
-    const result = await markPendingCodPaymentPaid({ id, adminId });
+    const status = trimStr(req.body?.status || "Paid");
+    if (!["Paid", "Pending"].includes(status)) {
+      return res.status(400).json({ success: false, message: "Status must be Paid or Pending" });
+    }
+    const result = await setCodPaymentStatus({ id, adminId, status });
     if (result.kind !== "success") {
       return res.status(409).json({
         success: false,
@@ -2075,7 +2076,7 @@ export async function collectCodPayment(req, res) {
     }
     return res.status(200).json({
       success: true,
-      message: "COD payment marked as Paid",
+      message: `COD payment marked as ${status}`,
       order: withDisplayStatuses(result.order),
     });
   } catch (error) {
@@ -2112,7 +2113,7 @@ export async function collectBulkCodPayments(req, res) {
   const skipped = [];
   try {
     for (const id of ids) {
-      const result = await markPendingCodPaymentPaid({ id, adminId });
+      const result = await setCodPaymentStatus({ id, adminId });
       if (result.kind === "success") {
         succeeded.push({ id, order: withDisplayStatuses(result.order) });
       } else if (result.kind === "skipped") {
@@ -2188,10 +2189,12 @@ export async function getOrderById(req, res) {
 // `label` is stored as the carrier-style status so the display mapping
 // (deriveShipmentStatusDisplay) renders it the same way as a courier scan.
 export const MANUAL_SHIPMENT_STATUSES = Object.freeze({
+  unfulfilled: { fulfillment: "unfulfilled", label: "Unfulfilled" },
   picked_up: { fulfillment: "picked_up", label: "Picked Up" },
   in_transit: { fulfillment: "in_transit", label: "In Transit" },
   out_for_delivery: { fulfillment: "out_for_delivery", label: "Out for Delivery" },
   delivered: { fulfillment: "delivered", label: "Delivered" },
+  cancelled: { fulfillment: "cancelled", label: "Cancelled" },
   rto_in_transit: { fulfillment: "rto", label: "RTO In-Transit" },
   rto_delivered: { fulfillment: "returned", label: "RTO Delivered" },
 });
