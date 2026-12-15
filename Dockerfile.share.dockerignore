@@ -1,0 +1,14 @@
+node_modules
+.env
+.env.*
+.git
+coverage
+dist
+*.log
+test
+test-*.js
+docs
+scripts/*
+!scripts/local-db-setup.js
+public/invoices/*.pdf
+scripts/_*.js

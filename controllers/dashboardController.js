@@ -43,7 +43,12 @@ function mapStatsRow(row, from, to, deviceCounts = row) {
     codOrders: Number(row.cod_orders || 0),
     codPaidOrders: Number(row.cod_paid_orders || 0),
     rtoReturnOrders: Number(row.rto_return_orders || 0),
+    rtoDeliveredOrders: Number(row.rto_delivered_orders || 0),
+    rtoInTransitOrders: Number(row.rto_in_transit_orders || 0),
     cancelledOrders: Number(row.cancelled_orders || 0),
+    // Cancelled excludes RTO (RTO / Returned is its own card).
+    cancelledExcludesRto: true,
+    staleCodOrders: Number(row.stale_cod_orders || 0),
     shipmentsCreated: Number(row.shipments_created || 0),
     unseenOrders: Number(row.unseen_orders || 0),
     // Device totals come from the CTE-free aggregate. MariaDB 11.8 can
@@ -569,6 +574,32 @@ async function fetchDashboardStats({ adminId, from, to }) {
   // RTO/return variants as `rto` or `returned` on the order and shipment.
   const rtoOrderExpr = rtoSignals.length ? `(${rtoSignals.join(" OR ")})` : "FALSE";
   const notRtoFilter = `AND NOT ${rtoOrderExpr}`;
+  /* RTO split for the dashboard: already back at the warehouse ("returned" /
+   * RTO Delivered) vs still on the way back (everything else that is RTO). */
+  const rtoReturnedSignals = [];
+  if (columns.has("fulfillment_status")) {
+    rtoReturnedSignals.push(`LOWER(TRIM(COALESCE(fulfillment_status, ''))) = 'returned'`);
+  }
+  if (columns.has("shipment_status")) {
+    rtoReturnedSignals.push(`LOWER(COALESCE(shipment_status, '')) REGEXP 'rto delivered|returned|return delivered'`);
+  }
+  if (includeShipmentsTable) {
+    rtoReturnedSignals.push(`LOWER(TRIM(COALESCE(shipment_fulfillment_status, ''))) = 'returned'`);
+    rtoReturnedSignals.push(`LOWER(COALESCE(shipment_tracking_status, '')) REGEXP 'rto delivered|returned|return delivered'`);
+  }
+  const rtoReturnedExpr = rtoReturnedSignals.length ? `(${rtoReturnedSignals.join(" OR ")})` : "FALSE";
+  /* Stale COD: confirmed COD, still unpaid and never handed to the courier.
+   * TESTING: counts every such order placed on/after STALE_COD_FROM (IST date).
+   * To go back to "older than 30 days", set STALE_COD_FROM = null. */
+  const STALE_COD_FROM = "2026-08-01";
+  const STALE_COD_DAYS = 30;
+  const staleCodDateFilter = STALE_COD_FROM
+    ? `${createdDateExpr} >= ${istDateParameterStartExpression(`'${STALE_COD_FROM}'`)}`
+    : `${createdDateExpr} < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ${STALE_COD_DAYS} DAY)`;
+  const notShippedStatuses = "'', 'unfulfilled', 'ready_to_ship', 'shipment_created', 'pickup_requested', 'pickup_failed'";
+  const fulfillmentNowExpr = includeShipmentsTable
+    ? "LOWER(TRIM(COALESCE(NULLIF(shipment_fulfillment_status, ''), fulfillment_status, '')))"
+    : (columns.has("fulfillment_status") ? "LOWER(TRIM(COALESCE(fulfillment_status, '')))" : "''");
   /* Same RTO/return rule for the plain orders table (no shipment join columns):
    * RTO, RTO-in-transit and returned orders will never be collected, so they
    * are not pending revenue. */
@@ -635,10 +666,20 @@ async function fetchDashboardStats({ adminId, from, to }) {
           * operational count, independent of payment method or status. */
          CAST(SUM(CASE WHEN ${codExpr} AND LOWER(TRIM(${paymentStatusExpr})) = 'paid' AND NOT ${rtoOrderExpr} THEN 1 ELSE 0 END) AS SIGNED) AS cod_paid_orders,
          CAST(SUM(CASE WHEN ${rtoOrderExpr} THEN 1 ELSE 0 END) AS SIGNED) AS rto_return_orders,
+         CAST(SUM(CASE WHEN ${rtoOrderExpr} AND ${rtoReturnedExpr} THEN 1 ELSE 0 END) AS SIGNED) AS rto_delivered_orders,
+         CAST(SUM(CASE WHEN ${rtoOrderExpr} AND NOT ${rtoReturnedExpr} THEN 1 ELSE 0 END) AS SIGNED) AS rto_in_transit_orders,
+         CAST(SUM(CASE WHEN ${codExpr}
+               AND ${confirmedOrderExpr}
+               AND LOWER(TRIM(${paymentStatusExpr})) = 'pending'
+               AND NOT cancellation_evidence
+               AND NOT ${rtoOrderExpr}
+               AND ${staleCodDateFilter}
+               AND ${fulfillmentNowExpr} IN (${notShippedStatuses})
+             THEN 1 ELSE 0 END) AS SIGNED) AS stale_cod_orders,
          CAST(SUM(CASE WHEN ${shipmentExpr} THEN 1 ELSE 0 END) AS SIGNED) AS shipments_created,
-         /* RTO/return uses the same predicate as the former RTO card. An
-          * order that is both cancelled and RTO is counted once. */
-         CAST(SUM(CASE WHEN cancellation_evidence OR ${rtoOrderExpr} THEN 1 ELSE 0 END) AS SIGNED) AS cancelled_orders,
+         /* Cancelled card = cancelled orders that are not RTO. RTO / Returned
+          * is its own card, so an order is never counted in both. */
+         CAST(SUM(CASE WHEN cancellation_evidence AND NOT ${rtoOrderExpr} THEN 1 ELSE 0 END) AS SIGNED) AS cancelled_orders,
          CAST(SUM(CASE WHEN ${unseenPredicate} THEN 1 ELSE 0 END) AS SIGNED) AS unseen_orders
        FROM order_rows o
      ),
@@ -890,6 +931,9 @@ export async function getStats(req, res) {
         codOrders: 0,
         codPaidOrders: 0,
         rtoReturnOrders: 0,
+        rtoDeliveredOrders: 0,
+        rtoInTransitOrders: 0,
+        staleCodOrders: 0,
         shipmentsCreated: 0,
         cancelledOrders: 0,
         unseenOrders: 0,
