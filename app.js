@@ -32,6 +32,7 @@ import promoCodesRoutes from "./routes/promoCodes.js";
 import inventoryRoutes from "./routes/inventory.js";
 import adminPushRoutes from "./routes/adminPush.js";
 import invoiceLinkRoutes from "./routes/invoiceLink.js";
+import pincodeRoutes from "./routes/pincode.js";
 import trackLinkRoutes from "./routes/trackLink.js";
 import adminActivityRoutes from "./routes/adminActivity.js";
 import { adminActivityLogger } from "./services/adminActivityLog.js";
@@ -126,6 +127,8 @@ app.use(
 );
 app.use("/api/reviews", express.json({ limit: "6mb" }));
 app.use(express.json({ limit: "1mb" }));
+// Public checkout helper; it has no database access or customer data.
+app.use("/api/pincode", pincodeRoutes);
 
 // Public invoice PDFs (Interakt document header must fetch via HTTPS)
 app.use(
