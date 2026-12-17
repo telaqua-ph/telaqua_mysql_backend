@@ -1,3 +1,5 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import PDFDocument from "pdfkit";
 import { productForOrder, getProduct, SACHET_SKU } from "./productCatalog.js";
 import { loadWebsiteSachets, splitMixedTotals } from "./websiteSachetPacks.js";
@@ -5,6 +7,25 @@ import { isCodOrder } from "./paymentMode.js";
 import { resolveSoldDevices } from "./soldDeviceQuantity.js";
 import { resolveOrderEmail } from "../utils/guestEmail.js";
 import { isCodPartialPaidOrder } from "../lib/codPartialPayment.js";
+
+// PDFKit's built-in Helvetica font has no Telugu glyphs. Keep this font with
+// the backend so generated invoices render the same Unicode address that the
+// admin dashboard already displays.
+const TELUGU_FONT = "NotoSansTelugu";
+const TELUGU_FONT_PATH = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "assets",
+  "fonts",
+  "NotoSansTelugu-Regular.ttf"
+);
+const containsTelugu = (value) => /[\u0C00-\u0C7F]/.test(String(value ?? ""));
+
+function billedToText(doc, value, x, y, options) {
+  return doc
+    .font(containsTelugu(value) ? TELUGU_FONT : "Helvetica")
+    .text(String(value ?? ""), x, y, options);
+}
 
 function money(value) {
   const amount = Number(value || 0);
@@ -61,6 +82,7 @@ export async function generateLocalInvoicePdf(order) {
     Title: `Invoice ${order.invoice_number || order.order_number || order.id}`,
     Author: process.env.TELAQUA_BUSINESS_NAME || "Tel-Aqua",
   } });
+  doc.registerFont(TELUGU_FONT, TELUGU_FONT_PATH);
   doc.on("data", (chunk) => chunks.push(chunk));
   const completed = new Promise((resolve, reject) => {
     doc.on("end", () => resolve(Buffer.concat(chunks)));
@@ -139,11 +161,11 @@ export async function generateLocalInvoicePdf(order) {
   doc.fillColor("#14213D").font("Helvetica-Bold").fontSize(10)
     .text("BILLED TO", 45, 138);
   // Each line starts below the previous one so wrapped addresses never overlap.
-  doc.font("Helvetica").fontSize(10)
-    .text(String(order.customer_name || "Customer"), 45, 157, { width: 280 });
-  doc.text(String(order.address || ""), 45, doc.y + 2, { width: 280 });
-  doc.text([order.city, order.state, order.pincode].filter(Boolean).join(", "), 45, doc.y + 2, { width: 280 });
-  doc.text(String(resolveOrderEmail(order.email, order.phone) || ""), 45, doc.y + 2, { width: 280 });
+  doc.fontSize(10);
+  billedToText(doc, order.customer_name || "Customer", 45, 157, { width: 280 });
+  billedToText(doc, order.address || "", 45, doc.y + 2, { width: 280 });
+  billedToText(doc, [order.city, order.state, order.pincode].filter(Boolean).join(", "), 45, doc.y + 2, { width: 280 });
+  billedToText(doc, resolveOrderEmail(order.email, order.phone) || "", 45, doc.y + 2, { width: 280 });
 
   cell(doc, "Invoice date", 355, 140, 90, { bold: true });
   cell(doc, date(invoiceDateFor(order)), 445, 140, 105, { align: "right" });
