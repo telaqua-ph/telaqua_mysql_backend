@@ -591,7 +591,7 @@ async function fetchDashboardStats({ adminId, from, to }) {
   /* Stale COD: confirmed COD, still unpaid and never handed to the courier.
    * TESTING: counts every such order placed on/after STALE_COD_FROM (IST date).
    * To go back to "older than 30 days", set STALE_COD_FROM = null. */
-  const STALE_COD_FROM = "2026-08-01";
+  const STALE_COD_FROM = null;
   const STALE_COD_DAYS = 30;
   const staleCodDateFilter = STALE_COD_FROM
     ? `${createdDateExpr} >= ${istDateParameterStartExpression(`'${STALE_COD_FROM}'`)}`
