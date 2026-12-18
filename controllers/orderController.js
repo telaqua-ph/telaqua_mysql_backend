@@ -321,12 +321,21 @@ export function filterOrdersForExport(rows, input = {}) {
     if (selectedIds.size && !selectedIds.has(String(order.id))) return false;
     if (!matchesExportMetric(order, metric)) return false;
     if (status !== "All" && deriveOrderConfirmationStatus(order) !== status) return false;
-    if (payment !== "All" && exportText(order.payment_status) !== payment) return false;
+    if (payment !== "All") {
+      // Same as the admin list: Offline Paid and COD Paid count as Paid.
+      const stored = exportText(order.payment_status);
+      const asListed = ["offline paid", "cod paid"].includes(stored.toLowerCase()) ? "Paid" : (stored || "Pending");
+      if (asListed !== payment) return false;
+    }
     const normalizedMode = String(order.payment_mode || order.paymentMethod || "razorpay").toLowerCase() === "cod" ? "COD" : "Razorpay";
     if (paymentMode === "COD Advance") {
       if (normalizedMode !== "COD" || !order.cod_advance_status) return false;
     } else if (paymentMode !== "All" && normalizedMode !== paymentMode) return false;
-    if (shipment !== "All" && exportShipmentLabel(order) !== shipment) return false;
+    if (shipment !== "All") {
+      // Match the label the admin Orders list shows in its Shipment column.
+      const shown = exportText(order.shipment_status_display || deriveShipmentStatusDisplay(withNormalizedPaymentMode(order))) || exportShipmentLabel(order);
+      if (shown !== shipment) return false;
+    }
     if (product !== "All" && (order.sku || "PHM-001") !== product) return false;
     if (filters.unseenOnly === true && Boolean(order.is_seen)) return false;
     if (search) {
